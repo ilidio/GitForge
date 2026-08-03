@@ -1,8 +1,8 @@
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { Command } from 'cmdk';
-import { Search, GitBranch, RefreshCw, ArrowDown, ArrowUp, Plus, Trash, Tag, Settings, FileCode, CheckCircle, Save, History, FileText, Terminal, Archive, Sparkles, ArrowRightLeft, FolderOpen } from 'lucide-react';
-import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { Search, GitBranch, RefreshCw, ArrowDown, ArrowUp, Settings, CheckCircle, Save, History, FileText, Terminal, Archive, Sparkles, ArrowRightLeft, FolderOpen } from 'lucide-react';
+import { DialogTitle, DialogDescription } from '@/components/ui/dialog';
 
 interface CommandPaletteProps {
     open: boolean;
@@ -71,8 +71,8 @@ export default function CommandPalette({ open, onOpenChange, actions, repoPath, 
         
         <Command.Group heading="Repository Actions">
             <Command.Item onSelect={() => { 
-                if (typeof window !== 'undefined' && (window as any).require) {
-                    const { ipcRenderer } = (window as any).require('electron');
+                if (typeof window !== 'undefined' && (window as { require?: NodeRequire }).require) {
+                    const { ipcRenderer } = (window as { require: NodeRequire }).require('electron');
                     ipcRenderer.invoke('dialog:openDirectory').then((result: { canceled: boolean; filePaths: string[] }) => {
                         if (result && !result.canceled && result.filePaths.length > 0) {
                             // We need to trigger the open-repo logic. 

@@ -6,6 +6,9 @@ import { Label } from '@/components/ui/label';
 import { cloneRepo } from '@/lib/electron';
 import { Loader2 } from 'lucide-react';
 
+// Narrow unknown errors to a printable message
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 interface CloneDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -28,9 +31,9 @@ export default function CloneDialog({ open, onOpenChange, onCloneComplete }: Clo
             onOpenChange(false);
             setUrl('');
             setDestination('');
-        } catch (err: any) {
+        } catch (err) {
             console.error(err);
-            setError(err.message || 'Failed to clone repository');
+            setError(errMsg(err) || 'Failed to clone repository');
         } finally {
             setLoading(false);
         }
@@ -38,8 +41,8 @@ export default function CloneDialog({ open, onOpenChange, onCloneComplete }: Clo
 
     const handleBrowseDestination = async () => {
         // Use window.require to bypass the bundler and access Electron at runtime
-        if (typeof window !== 'undefined' && (window as any).require) {
-            const { ipcRenderer } = (window as any).require('electron');
+        if (typeof window !== 'undefined' && (window as { require?: NodeRequire }).require) {
+            const { ipcRenderer } = (window as { require: NodeRequire }).require('electron');
             const result = await ipcRenderer.invoke('dialog:openDirectory');
             if (result && !result.canceled && result.filePaths.length > 0) {
                 // The user selects the PARENT directory usually, but here we want the full path?

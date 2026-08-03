@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Box, RefreshCw, ChevronRight, ChevronDown, Package } from 'lucide-react';
+import { RefreshCw, ChevronRight, ChevronDown, Package } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { getSubmodules, updateSubmodule } from '@/lib/electron';
 
@@ -10,7 +10,7 @@ interface SubmoduleSectionProps {
 }
 
 export default function SubmoduleSection({ repoPath }: SubmoduleSectionProps) {
-    const [submodules, setSubmodules] = useState<any[]>([]);
+    const [submodules, setSubmodules] = useState<{ name?: string; path: string; sha?: string; status?: string }[]>([]);
     const [loading, setLoading] = useState(false);
     const [isOpen, setIsOpen] = useState(false);
 
@@ -43,6 +43,7 @@ export default function SubmoduleSection({ repoPath }: SubmoduleSectionProps) {
 
     useEffect(() => {
         if (repoPath) loadSubmodules();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load-on-open effect; adding the loader fn would re-run on every render
     }, [repoPath]);
 
     const handleUpdate = async (name: string) => {
@@ -50,7 +51,7 @@ export default function SubmoduleSection({ repoPath }: SubmoduleSectionProps) {
         try {
             await updateSubmodule(repoPath, name);
             loadSubmodules();
-        } catch (e) {
+        } catch {
             alert('Failed to update submodule');
         } finally {
             setLoading(false);

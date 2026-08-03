@@ -15,6 +15,9 @@ const eslintConfig = defineConfig([
     rules: {
       "@typescript-eslint/no-explicit-any": "warn",
       "react-hooks/set-state-in-effect": "warn",
+      // Desktop Electron app rendering local resources: next/image's server-side
+      // optimization pipeline is unavailable, so plain <img> is intentional.
+      "@next/next/no-img-element": "off",
     }
   },
   // Override default ignores of eslint-config-next.

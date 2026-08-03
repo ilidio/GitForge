@@ -1,14 +1,17 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { getConfig, setConfig } from '@/lib/electron';
-import { createBranch, checkout, merge, deleteBranch } from '@/lib/api'; // Standard git ops
-import { Loader2, GitBranch, Play, CheckCircle } from 'lucide-react';
+import { createBranch, checkout } from '@/lib/api'; // Standard git ops
+import { Loader2, GitBranch, Play } from 'lucide-react';
+
+// Narrow unknown errors to a printable message
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 interface GitFlowDialogProps {
     open: boolean;
@@ -37,6 +40,7 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
         if (open && repoPath) {
             checkInit();
         }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load-on-open effect; adding the loader fn would re-run on every render
     }, [open, repoPath]);
 
     const checkInit = async () => {
@@ -78,7 +82,7 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
             
             setIsInitialized(true);
             onRefresh();
-        } catch (e) {
+        } catch {
             alert('Failed to initialize Git Flow');
         } finally {
             setLoading(false);
@@ -96,19 +100,13 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
             setFeatureName('');
             onOpenChange(false);
             onRefresh();
-        } catch (e: any) {
-            alert(e.message);
+        } catch (e) {
+            alert(errMsg(e));
         } finally {
             setLoading(false);
         }
     };
 
-    const finishFeature = async () => {
-        // Assume we are on the feature branch or ask user?
-        // For simplicity, ask user for name or assume current branch if it matches prefix
-        // Let's just implement "Start" for now, standard git flow finish is complex (merge --no-ff, delete)
-        alert("Finish Feature: Please manually merge into develop and delete the branch.");
-    };
     
     // ... Implement startRelease, startHotfix similarly
 
@@ -194,7 +192,7 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
                                      await createBranch(repoPath, `${releasePrefix}${releaseName}`);
                                      onOpenChange(false);
                                      onRefresh();
-                                 } catch(e:any) { alert(e.message); } finally { setLoading(false); }
+                                 } catch (e) { alert(errMsg(e)); } finally { setLoading(false); }
                             }} disabled={!releaseName}>
                                 <Play className="w-4 h-4 mr-2" /> Start Release
                             </Button>
@@ -219,7 +217,7 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
                                      await createBranch(repoPath, `${hotfixPrefix}${hotfixName}`);
                                      onOpenChange(false);
                                      onRefresh();
-                                 } catch(e:any) { alert(e.message); } finally { setLoading(false); }
+                                 } catch (e) { alert(errMsg(e)); } finally { setLoading(false); }
                             }} disabled={!hotfixName}>
                                 <Play className="w-4 h-4 mr-2" /> Start Hotfix
                             </Button>

@@ -2,7 +2,6 @@
 
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Button } from '@/components/ui/button';
 import { useState, useEffect, useCallback } from 'react';
 import { getFileHistory } from '@/lib/electron';
 import { Loader2, History } from 'lucide-react';

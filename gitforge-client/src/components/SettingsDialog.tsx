@@ -83,6 +83,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
 
     useEffect(() => {
         loadSettings();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load-on-open effect; adding the loader fn would re-run on every render
     }, [open, repoPath]);
 
     const handleSaveUser = async () => {
@@ -91,7 +92,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
             await setConfig(repoPath, 'user.email', userEmail);
             await setConfig(repoPath, 'github.token', githubToken);
             alert('User config saved!');
-        } catch (e) {
+        } catch {
             alert('Failed to save config');
         }
     };
@@ -101,7 +102,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
            await setConfig(repoPath, 'color.ui', colorUi);
            if (excludesFile) await setConfig(repoPath, 'core.excludesfile', excludesFile);
            alert('Core config saved!');
-        } catch(e) {
+        } catch {
             alert('Failed to save core config');
         }
     };
@@ -130,7 +131,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
                 await setConfig(repoPath, 'diff.tool', tool);
             }
             alert(`Diff tool set to ${tool}`);
-        } catch (e) {
+        } catch {
             alert('Failed to save tool config');
         }
     };
@@ -142,7 +143,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
             setNewRemoteName('');
             setNewRemoteUrl('');
             loadSettings();
-        } catch (e) {
+        } catch {
             alert('Failed to add remote');
         }
     };
@@ -153,7 +154,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
         try {
             await removeRemote(repoPath, name);
             loadSettings();
-        } catch (e) {
+        } catch {
             alert('Failed to remove remote');
         }
     };
@@ -190,14 +191,18 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
                                     <Input value={userEmail} onChange={e => setUserEmail(e.target.value)} className="col-span-3" />
                                 </div>
                                 <div className="grid grid-cols-4 items-center gap-4">
-                                    <Label className="text-right">GitHub Token</Label>
-                                    <Input 
-                                        type="password" 
-                                        value={githubToken} 
-                                        onChange={e => setGithubToken(e.target.value)} 
-                                        className="col-span-3" 
-                                        placeholder="ghp_..." 
-                                    />
+                                    <Label className="text-right">Access Token</Label>
+                                    <div className="col-span-3 space-y-1">
+                                        <Input
+                                            type="password"
+                                            value={githubToken}
+                                            onChange={e => setGithubToken(e.target.value)}
+                                            placeholder="ghp_..."
+                                        />
+                                        <p className="text-[10px] text-muted-foreground">
+                                            Personal access token used for CI status badges and to authenticate fetch, pull and push over HTTPS.
+                                        </p>
+                                    </div>
                                 </div>
                                 <div className="flex justify-end pt-2">
                                     <Button size="sm" onClick={handleSaveUser}><Save className="w-4 h-4 mr-2" /> Save Identity</Button>

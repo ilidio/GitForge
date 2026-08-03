@@ -1,11 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import { Search, Plus, Trash, Play, Save, Hash, Calendar, User, X } from 'lucide-react';
+import { Plus, Trash, Play } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Separator } from '@/components/ui/separator';
 import { Card } from '@/components/ui/card';
 import {
     Dialog,

@@ -1,8 +1,7 @@
 'use client';
 
-import React, { useMemo, useRef, useState, useEffect } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { computeDiff, alignDiffChanges } from '@/lib/simpleDiff';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import Prism from 'prismjs';
 import 'prismjs/themes/prism-tomorrow.css'; // or prism-okaidia
 import 'prismjs/components/prism-javascript';

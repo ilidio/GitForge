@@ -12,12 +12,12 @@ interface GrepSearchDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     repoPath: string;
-    onCommitSelect: (commit: any) => void;
+    onCommitSelect: (commit: { id: string; author: string; date?: string; message: string }) => void;
 }
 
 export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommitSelect }: GrepSearchDialogProps) {
     const [pattern, setPattern] = useState('');
-    const [results, setResults] = useState<any[]>([]);
+    const [results, setResults] = useState<{ id: string; author: string; date: string; message: string }[]>([]);
     const [loading, setLoading] = useState(false);
 
     const handleSearch = async () => {

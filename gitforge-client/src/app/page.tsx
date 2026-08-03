@@ -8,10 +8,11 @@ import { Separator } from '@/components/ui/separator';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
 import { commitChanges, getCommitChanges, getCommitFileDiff, merge, cherryPick, createBranch, fetchRepo, pullRepo, pushRepo, getStashes, stashChanges, popStash, dropStash, undoLastCommit, startInteractiveRebase, continueRebase } from '@/lib/api';
-import { checkout, getTags, createTag, deleteTag, appendFile, getBlame, getBlamePorcelain, getReflog, reset, openDifftool, restoreAll, getCustomGraph, initRepo, getDiffFile, dropStashElectron, gitRm, bisectStart, bisectReset, bisectGood, bisectBad, revertCommit, gitArchive, gitGc, gitMv, generateAICommitMessage, reviewChanges, getLog, stashPush, getDiffDetails, fetchCommitStatus, getConfig, getFileContentBinary, stageFile, unstageFile, getRepoStatus, getBranches, discardPath, discardUnstaged, getCommitChangesElectron, getCommitFileDiffElectron } from '@/lib/electron';
+import { checkout, getTags, createTag, deleteTag, appendFile, getBlamePorcelain, getReflog, reset, openDifftool, restoreAll, getCustomGraph, initRepo, getDiffFile, dropStashElectron, gitRm, bisectStart, bisectReset, bisectGood, bisectBad, revertCommit, gitArchive, gitGc, gitMv, generateAICommitMessage, reviewChanges, getLog, stashPush, getDiffDetails, fetchCommitStatus, getConfig, getFileContentBinary, stageFile, unstageFile, getRepoStatus, getBranches, discardPath, discardUnstaged, getCommitChangesElectron, getCommitFileDiffElectron } from '@/lib/electron';
 import DiffView from '@/components/DiffView';
 import InternalDiffView from '@/components/InternalDiffView';
 import PatchView from '@/components/PatchView';
+import HunkView from '@/components/HunkView';
 import ImageDiffView from '@/components/ImageDiffView';
 import dynamic from 'next/dynamic';
 const TerminalPanel = dynamic(() => import('@/components/TerminalPanel'), { ssr: false });
@@ -44,7 +45,8 @@ import DailyBriefDialog from '@/components/DailyBriefDialog';
 import ReviewDialog from '@/components/ReviewDialog';
 import CompareFilesDialog from '@/components/CompareFilesDialog';
 import Ansi from 'ansi-to-react';
-import { Plus, RefreshCw, ArrowDown, ArrowUp, Terminal, GitGraph as GitGraphIcon, Moon, Sun, Search, Archive, Undo, Settings2, Tag, Trash, FileCode, RotateCcw, GitBranch, Folder, ExternalLink, GripVertical, HelpCircle, BarChart3, Globe, DownloadCloud, Sparkles, Layers, Loader2, FolderOpen, User, Calendar, Columns, X, LayoutTemplate, ShieldCheck } from 'lucide-react';
+import { Plus, RefreshCw, ArrowDown, ArrowUp, Terminal, GitGraph as GitGraphIcon, Moon, Sun, Search, Archive, Undo, Settings2, Tag, Trash, FileCode, RotateCcw, GitBranch, Folder, ExternalLink, HelpCircle, BarChart3, Globe, DownloadCloud, Sparkles, Layers, Loader2, FolderOpen, User, Calendar, X, LayoutTemplate, ShieldCheck, ChevronDown, ListChecks } from 'lucide-react';
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -65,9 +67,13 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
+import type { GitFileEntry, RepoStatus, BranchInfo, CommitInfo, StashInfo, BlameEntry, Workspace, DiffData } from '@/lib/types';
+
+// Narrow unknown errors to a printable message
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 // Helper to parse Ansi and find SHAs
-export function InteractiveTerminalGraph({ content, onCommitSelect, onAction, commitStatuses }: { content: string, onCommitSelect: (sha: string) => void, onAction?: (action: any, commit: any) => void, commitStatuses?: Record<string, string> }) {
+export function InteractiveTerminalGraph({ content, onCommitSelect, onAction, commitStatuses }: { content: string, onCommitSelect: (sha: string) => void, onAction?: (action: string, commit: { id: string }) => void, commitStatuses?: Record<string, string> }) {
     if (!content) return <div>No graph</div>;
 
     const lines = content.split('\n');
@@ -93,7 +99,7 @@ export function InteractiveTerminalGraph({ content, onCommitSelect, onAction, co
                 // Match 7-40 hex chars surrounded by boundaries
                 const shaMatch = cleanLine.match(/\b[0-9a-f]{7,40}\b/);
                 const sha = shaMatch ? shaMatch[0] : null;
-                const commitStub = { id: sha, message: cleanLine.trim() };
+                const commitStub = { id: sha ?? '', message: cleanLine.trim() };
                 
                 return (
                     <ContextMenu key={i}>
@@ -172,11 +178,11 @@ export function getLanguageFromPath(path: string | null) {
 
 export default function Home() {
   const [repoPath, setRepoPath] = useState('');
-  const [status, setStatus] = useState<any>(null);
-  const [branches, setBranches] = useState<any[]>([]);
-  const [stashes, setStashes] = useState<any[]>([]);
-  const [tags, setTags] = useState<any[]>([]);
-  const [history, setHistory] = useState<any[]>([]);
+  const [status, setStatus] = useState<RepoStatus | null>(null);
+  const [branches, setBranches] = useState<BranchInfo[]>([]);
+  const [stashes, setStashes] = useState<StashInfo[]>([]);
+  const [tags, setTags] = useState<{ name: string; message?: string }[]>([]);
+  const [history, setHistory] = useState<CommitInfo[]>([]);
   const [textGraph, setTextGraph] = useState('');
   const [historyLimit, setHistoryLimit] = useState(50);
   const [commitStatuses, setCommitStatuses] = useState<Record<string, string>>({});
@@ -195,7 +201,7 @@ export default function Home() {
 
   // Rebase State
   const [isRebaseOpen, setIsRebaseOpen] = useState(false);
-  const [rebaseCommits, setRebaseCommits] = useState<any[]>([]);
+  const [rebaseCommits, setRebaseCommits] = useState<{ id: string; message: string }[]>([]);
   const [rebaseTarget, setRebaseTarget] = useState('');
 
   // Bisect State
@@ -205,10 +211,10 @@ export default function Home() {
   const [bisectBadCommit, setBisectBadCommit] = useState<string | null>(null);
 
   // Selection State
-  const [selectedCommit, setSelectedCommit] = useState<any>(null);
-  const [commitFiles, setCommitFiles] = useState<any[]>([]);
+  const [selectedCommit, setSelectedCommit] = useState<CommitInfo | null>(null);
+  const [commitFiles, setCommitFiles] = useState<GitFileEntry[]>([]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [diffData, setDiffData] = useState<any>(null);
+  const [diffData, setDiffData] = useState<DiffData | null>(null);
 
   // View Mode: 'workdir' or 'commit'
   const [viewMode, setViewMode] = useState<'workdir' | 'commit'>('workdir');
@@ -216,6 +222,18 @@ export default function Home() {
   const [diffMode, setDiffMode] = useState<'side-by-side' | 'inline'>('side-by-side');
   const [useInternalDiff, setUseInternalDiff] = useState(true);
   const [isPatchMode, setIsPatchMode] = useState(false);
+  const [isHunkMode, setIsHunkMode] = useState(false);
+
+  // Git identity & credentials (read from git config: user.name, user.email, github.token)
+  const [gitUser, setGitUser] = useState<{ name: string; email: string }>({ name: 'GitForge User', email: 'user@gitforge.local' });
+  const [gitAuth, setGitAuth] = useState<{ username?: string; token?: string }>({});
+
+  // Sync options
+  const [pullStrategy, setPullStrategy] = useState<'merge' | 'rebase' | 'ff-only'>('merge');
+  const [isPushOptionsOpen, setIsPushOptionsOpen] = useState(false);
+  const [pushForceWithLease, setPushForceWithLease] = useState(false);
+  const [pushWithTags, setPushWithTags] = useState(false);
+  const [pushSetUpstream, setPushSetUpstream] = useState(false);
 
   // Command Palette & Settings
   const [isCommandOpen, setIsCommandOpen] = useState(false);
@@ -224,8 +242,7 @@ export default function Home() {
   
   // Blame State
   const [isBlameOpen, setIsBlameOpen] = useState(false);
-  const [blameContent, setBlameContent] = useState('');
-  const [blameData, setBlameData] = useState<any[]>([]);
+  const [blameData, setBlameData] = useState<BlameEntry[]>([]);
 
   // File History State
   const [isFileHistoryOpen, setIsFileHistoryOpen] = useState(false);
@@ -236,7 +253,7 @@ export default function Home() {
 
   // Workspaces State
   const [isWorkspaceOpen, setIsWorkspaceOpen] = useState(false);
-  const [workspaces, setWorkspaces] = useState<any[]>([]);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
 
   // Grep Search State
@@ -292,7 +309,7 @@ export default function Home() {
         command: "git log --all --graph --decorate"
     }
   };
-  const [graphViews, setGraphViews] = useState<any>(defaultGraphViews);
+  const [graphViews] = useState<Record<string, { label: string; description?: string; command: string }>>(defaultGraphViews);
   const [activeGraphView, setActiveGraphView] = useState('sourcetree');
 
   // Recent Repositories
@@ -369,7 +386,7 @@ export default function Home() {
     }
   }, []);
 
-  const saveWorkspaces = (newWs: any[]) => {
+  const saveWorkspaces = (newWs: Workspace[]) => {
       setWorkspaces(newWs);
       localStorage.setItem('workspaces', JSON.stringify(newWs));
   };
@@ -381,18 +398,18 @@ export default function Home() {
   // Keyboard Shortcuts Effect
   useEffect(() => {
       const handleKeyDown = (e: KeyboardEvent) => {
-          if (e.key === '?' && !['INPUT', 'TEXTAREA'].includes((e.target as any).tagName)) {
+          if (e.key === '?' && !['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) {
               setIsHelpOpen(true);
           }
       };
       window.addEventListener('keydown', handleKeyDown);
 
       // Electron Menu Listeners
-      if (typeof window !== 'undefined' && (window as any).require) {
-          const { ipcRenderer } = (window as any).require('electron');
+      if (typeof window !== 'undefined' && (window as { require?: NodeRequire }).require) {
+          const { ipcRenderer } = (window as { require: NodeRequire }).require('electron');
           ipcRenderer.on('menu:open-settings', () => setIsSettingsOpen(true));
           ipcRenderer.on('menu:open-about', () => setIsAboutOpen(true));
-          ipcRenderer.on('menu:open-repo', (_: any, path: string) => {
+          ipcRenderer.on('menu:open-repo', (_: unknown, path: string) => {
               setRepoPath(path);
               loadRepo(50, path);
           });
@@ -400,12 +417,13 @@ export default function Home() {
 
       return () => {
           window.removeEventListener('keydown', handleKeyDown);
-          if (typeof window !== 'undefined' && (window as any).require) {
-              const { ipcRenderer } = (window as any).require('electron');
+          if (typeof window !== 'undefined' && (window as { require?: NodeRequire }).require) {
+              const { ipcRenderer } = (window as { require: NodeRequire }).require('electron');
               ipcRenderer.removeAllListeners('menu:open-settings');
               ipcRenderer.removeAllListeners('menu:open-repo');
           }
       };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load-on-open effect; adding the loader fn would re-run on every render
   }, []);
 
   // Auto-Fetch Effect
@@ -416,6 +434,7 @@ export default function Home() {
           fetchRepo(repoPath).then(() => loadRepo(historyLimit, repoPath, true)).catch(console.error);
       }, 5 * 60 * 1000); // 5 minutes
       return () => clearInterval(interval);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load-on-open effect; adding the loader fn would re-run on every render
   }, [repoPath, historyLimit]);
 
   const addToRecent = (path: string) => {
@@ -469,20 +488,33 @@ export default function Home() {
       
       // Fetch statuses
       loadStatuses(path, logData);
-    } catch (err: any) {
-      setError(err.message || 'Failed to load repository');
+    } catch (err) {
+      setError(errMsg(err) || 'Failed to load repository');
     } finally {
       if (!silent) setLoading(false);
     }
   };
 
-  const loadStatuses = async (path: string, commits: any[]) => {
+  const loadStatuses = async (path: string, commits: CommitInfo[]) => {
       try {
           const config = await getConfig(path);
           const lines = config.split('\n');
           const tokenLine = lines.find((l: string) => l.startsWith('github.token='));
           const remoteLine = lines.find((l: string) => l.startsWith('remote.origin.url='));
-          
+
+          // Capture identity & credentials for commits and network operations.
+          const nameLine = lines.find((l: string) => l.startsWith('user.name='));
+          const emailLine = lines.find((l: string) => l.startsWith('user.email='));
+          if (nameLine || emailLine) {
+              setGitUser({
+                  name: nameLine?.substring(10) || 'GitForge User',
+                  email: emailLine?.substring(11) || 'user@gitforge.local',
+              });
+          }
+          if (tokenLine) {
+              setGitAuth({ token: tokenLine.substring(13) });
+          }
+
           if (!tokenLine || !remoteLine) return;
           
           const token = tokenLine.split('=')[1];
@@ -497,7 +529,7 @@ export default function Home() {
           const recentCommits = commits.slice(0, 10);
           const newStatuses: Record<string, string> = {};
           
-          await Promise.all(recentCommits.map(async (c: any) => {
+          await Promise.all(recentCommits.map(async (c: CommitInfo) => {
               const status = await fetchCommitStatus(owner, repo, c.id, token);
               if (status) newStatuses[c.id] = status as string;
           }));
@@ -538,12 +570,13 @@ export default function Home() {
             .catch(console.error)
             .finally(() => setGraphLoading(false));
       }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load-on-open effect; adding the loader fn would re-run on every render
   }, [activeGraphView, repoPath, historyLimit, graphNonce]);
 
   const handleBrowse = async () => {
       // Use window.require to bypass the bundler and access Electron at runtime
-      if (typeof window !== 'undefined' && (window as any).require) {
-          const { ipcRenderer } = (window as any).require('electron');
+      if (typeof window !== 'undefined' && (window as { require?: NodeRequire }).require) {
+          const { ipcRenderer } = (window as { require: NodeRequire }).require('electron');
           const result = await ipcRenderer.invoke('dialog:openDirectory');
           if (result && !result.canceled && result.filePaths.length > 0) {
               const selectedPath = result.filePaths[0];
@@ -557,8 +590,8 @@ export default function Home() {
 
   const handleInit = async () => {
       // Prompt for directory
-      if (typeof window !== 'undefined' && (window as any).require) {
-          const { ipcRenderer } = (window as any).require('electron');
+      if (typeof window !== 'undefined' && (window as { require?: NodeRequire }).require) {
+          const { ipcRenderer } = (window as { require: NodeRequire }).require('electron');
           const result = await ipcRenderer.invoke('dialog:openDirectory');
           if (result && !result.canceled && result.filePaths.length > 0) {
               const selectedPath = result.filePaths[0];
@@ -567,8 +600,8 @@ export default function Home() {
                   await initRepo(selectedPath);
                   setRepoPath(selectedPath);
                   await loadRepo(50, selectedPath);
-              } catch(e: any) {
-                  setError(e.message);
+              } catch (e) {
+                  setError(errMsg(e));
               } finally {
                   setLoading(false);
               }
@@ -576,13 +609,13 @@ export default function Home() {
       }
   };
 
-  const handleCommitClick = async (commit: any) => {
+  const handleCommitClick = async (commit: CommitInfo) => {
       setSelectedCommit(commit);
       setSelectedFile(null);
       setDiffData(null);
       try {
           const files = await getCommitChangesElectron(repoPath, commit.id);
-          setCommitFiles(files as unknown as string[]);
+          setCommitFiles(files as unknown as GitFileEntry[]);
       } catch (err) {
           console.error("Failed to load commit changes", err);
           // Fallback to API if Electron fails (though unlikely)
@@ -595,7 +628,7 @@ export default function Home() {
       }
   };
 
-  const handleGraphAction = async (action: string, commit: any, extra?: any) => {
+  const handleGraphAction = async (action: string, commit: { id: string; message?: string }, extra?: { name: string }) => {
       if (action === 'copy') {
           navigator.clipboard.writeText(commit.id);
           return;
@@ -606,7 +639,7 @@ export default function Home() {
       if (action === 'rebase') handleStartRebase(commit.id);
       if (action === 'tag') handleCreateTag(commit.id);
       if (action === 'drop-branch') {
-          const branchName = extra.name;
+          const branchName = extra?.name ?? '';
           // Prompt for action
           const choice = confirm(`Dropped branch "${branchName}" onto commit ${commit.id.substring(0,7)}. \n\nOK to Merge? \nCancel to Rebase? (Press ESC to abort)`);
           if (choice === null) return;
@@ -621,7 +654,7 @@ export default function Home() {
       }
   };
 
-  const handleBranchDragStart = (e: React.DragEvent, branch: any) => {
+  const handleBranchDragStart = (e: React.DragEvent, branch: BranchInfo) => {
       e.dataTransfer.setData('gitforge/branch', JSON.stringify(branch));
       e.dataTransfer.effectAllowed = 'move';
   };
@@ -653,7 +686,7 @@ function isImage(path: string) {
         // Priority: Explicit argument > Fallback to status check
         let isStaged = false;
         if (!selectedCommit) {
-            const fileStatus = status?.files?.find((f: any) => f.path === filePath)?.status || '';
+            const fileStatus = status?.files?.find((f: GitFileEntry) => f.path === filePath)?.status || '';
             isStaged = isStagedView !== undefined 
                 ? isStagedView 
                 : (fileStatus.includes('Index') || fileStatus === 'Staged');
@@ -702,21 +735,6 @@ function isImage(path: string) {
     }
   };
 
-  const toggleStage = async (file: any) => {
-      if (viewMode !== 'workdir') return;
-      try {
-          if (file.status.includes('Index') || file.status === 'Staged') {
-             await unstageFile(repoPath, file.path);
-          } else {
-             await stageFile(repoPath, file.path);
-          }
-          const statusData = await getRepoStatus(repoPath);
-          setStatus(statusData);
-      } catch (err: any) {
-          setError(err.message);
-      }
-  };
-
   const loadMore = () => {
       const newLimit = historyLimit + 50;
       setHistoryLimit(newLimit);
@@ -727,15 +745,15 @@ function isImage(path: string) {
       if (!commitMessage) return;
       setIsCommitting(true);
       try {
-          await commitChanges(repoPath, commitMessage, "GitForge User", "user@gitforge.local", amend);
+          await commitChanges(repoPath, commitMessage, gitUser.name, gitUser.email, amend);
           setCommitMessage('');
           setAmend(false);
           if (pushOnCommit) {
-              await pushRepo(repoPath);
+              await pushRepo(repoPath, { auth: gitAuth });
           }
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setIsCommitting(false);
       }
@@ -772,8 +790,8 @@ function isImage(path: string) {
 
           const message = await generateAICommitMessage(diff, apiKey, endpoint, model, context);
           if (message) setCommitMessage(message);
-      } catch (e: any) {
-          setError(e.message);
+      } catch (e) {
+          setError(errMsg(e));
       } finally {
           setIsGeneratingAI(false);
       }
@@ -814,8 +832,8 @@ function isImage(path: string) {
 
           const review = await reviewChanges(diff, apiKey, endpoint, model, context);
           if (review) setReviewContent(review);
-      } catch (e: any) {
-          setReviewError(e.message);
+      } catch (e) {
+          setReviewError(errMsg(e));
       } finally {
           setIsReviewLoading(false);
       }
@@ -829,8 +847,8 @@ function isImage(path: string) {
       try {
           await stashPush(repoPath, msg, [path]);
           await loadRepo(historyLimit);
-      } catch(e: any) {
-          setError(e.message);
+      } catch (e) {
+          setError(errMsg(e));
       } finally {
           setActionLoading(false);
       }
@@ -843,15 +861,15 @@ function isImage(path: string) {
       if (currentBranch && (currentBranch.name === target || currentBranch.commitId === target || currentBranch.commitId?.startsWith(target))) return;
 
       // Check for uncommitted changes
-      const hasChanges = status?.files?.some((f: any) => f.status.includes("Modified") || f.status.includes("Staged") || f.status.includes("Untracked"));
+      const hasChanges = status?.files?.some((f: GitFileEntry) => f.status.includes("Modified") || f.status.includes("Staged") || f.status.includes("Untracked"));
       
       if (hasChanges) {
           if (confirm("You have local changes. Stash them and checkout? \n\nClick OK to Stash & Checkout.\nClick Cancel to abort.")) {
               setActionLoading(true);
               try {
                   await stashChanges(repoPath, `Auto-stash before checkout to ${target}`);
-              } catch (e: any) {
-                  setError("Failed to stash changes: " + e.message);
+              } catch (e) {
+                  setError("Failed to stash changes: " + errMsg(e));
                   setActionLoading(false);
                   return;
               }
@@ -864,8 +882,8 @@ function isImage(path: string) {
       try {
           await checkout(repoPath, target);
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -877,8 +895,8 @@ function isImage(path: string) {
       try {
           await merge(repoPath, target);
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -890,8 +908,8 @@ function isImage(path: string) {
       try {
           await cherryPick(repoPath, commitSha);
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -905,8 +923,8 @@ function isImage(path: string) {
           setNewBranchName('');
           setIsCreateBranchOpen(false);
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -919,8 +937,8 @@ function isImage(path: string) {
       try {
           await createTag(repoPath, name, name, sha);
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -932,8 +950,8 @@ function isImage(path: string) {
       try {
           await deleteTag(repoPath, name);
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -944,8 +962,8 @@ function isImage(path: string) {
           // Check if .gitignore exists first? fs append will create if not exists usually.
           await appendFile(`${repoPath}/.gitignore`, `\n${path}`);
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       }
   };
 
@@ -961,8 +979,8 @@ function isImage(path: string) {
               await discardUnstaged(repoPath, path);
           }
           await loadRepo(historyLimit);
-      } catch (e: any) {
-          setError(e.message);
+      } catch (e) {
+          setError(errMsg(e));
       } finally {
           setActionLoading(false);
       }
@@ -974,7 +992,7 @@ function isImage(path: string) {
           const content = await getBlamePorcelain(repoPath, selectedFile);
           const lines = content.split('\n');
           const parsedData = [];
-          let currentCommit: any = {};
+          let currentCommit: BlameEntry = {};
           
           for (let i = 0; i < lines.length; i++) {
               const line = lines[i];
@@ -995,8 +1013,8 @@ function isImage(path: string) {
           }
           setBlameData(parsedData);
           setIsBlameOpen(true);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       }
   };
 
@@ -1005,8 +1023,8 @@ function isImage(path: string) {
       setActionLoading(true);
       try {
           await openDifftool(repoPath, selectedFile);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -1018,8 +1036,8 @@ function isImage(path: string) {
       try {
           await restoreAll(repoPath);
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -1028,10 +1046,10 @@ function isImage(path: string) {
   const handleFetch = async () => {
       setActionLoading(true);
       try {
-          await fetchRepo(repoPath);
+          await fetchRepo(repoPath, gitAuth);
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -1040,21 +1058,31 @@ function isImage(path: string) {
   const handlePull = async () => {
       setActionLoading(true);
       try {
-          await pullRepo(repoPath);
+          await pullRepo(repoPath, {
+              strategy: pullStrategy,
+              authorName: gitUser.name,
+              authorEmail: gitUser.email,
+              auth: gitAuth,
+          });
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
   };
 
-  const handlePush = async () => {
+  const handlePush = async (options?: { forceWithLease?: boolean; pushTags?: boolean; setUpstream?: boolean }) => {
       setActionLoading(true);
       try {
-          await pushRepo(repoPath);
-      } catch (err: any) {
-          setError(err.message);
+          await pushRepo(repoPath, {
+              forceWithLease: options?.forceWithLease ?? false,
+              pushTags: options?.pushTags ?? false,
+              setUpstream: options?.setUpstream ?? false,
+              auth: gitAuth,
+          });
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -1067,8 +1095,8 @@ function isImage(path: string) {
       try {
           await stashChanges(repoPath, msg);
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -1080,8 +1108,8 @@ function isImage(path: string) {
           await popStash(repoPath, index);
           await loadRepo(historyLimit);
           setIsStashDialogOpen(false);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -1093,8 +1121,8 @@ function isImage(path: string) {
       try {
           await dropStash(repoPath, index);
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -1106,8 +1134,8 @@ function isImage(path: string) {
       try {
           await undoLastCommit(repoPath);
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -1131,8 +1159,8 @@ function isImage(path: string) {
 
           await reset(repoPath, sha, 'hard');
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -1146,28 +1174,36 @@ function isImage(path: string) {
   const handleStartRebase = async (target: string) => {
       setActionLoading(true);
       try {
-          // In a real app, we'd fetch the commits between HEAD and target
-          // For now, we'll use the last 5 commits as a demo if we don't have the list
-          const commitsToRebase = history.slice(0, 5); 
-          setRebaseCommits(commitsToRebase);
+          // Ask the backend for the real commit range between the base and HEAD.
+          const plan = await startInteractiveRebase(repoPath, target);
+          if (!plan.commits.length) {
+              alert('There are no commits between HEAD and the selected base to rebase.');
+              return;
+          }
+          setRebaseCommits(plan.commits);
           setRebaseTarget(target);
           setIsRebaseOpen(true);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
   };
 
-  const onRebaseConfirm = async (instructions: any[]) => {
+  const onRebaseConfirm = async (instructions: { id: string; message: string; action: string }[]) => {
       setIsRebaseOpen(false);
       setActionLoading(true);
       try {
-          await startInteractiveRebase(repoPath, rebaseTarget);
-          await continueRebase(repoPath, instructions);
+          await continueRebase(
+              repoPath,
+              rebaseTarget,
+              instructions.map((i) => ({ action: i.action, sha: i.id, message: i.message })),
+              gitUser.name,
+              gitUser.email
+          );
           await loadRepo(historyLimit);
-      } catch (err: any) {
-          setError(err.message);
+      } catch (err) {
+          setError(errMsg(err));
       } finally {
           setActionLoading(false);
       }
@@ -1183,8 +1219,8 @@ function isImage(path: string) {
           setBisectGoodCommit(null);
           setBisectBadCommit(null);
           await loadRepo(historyLimit);
-      } catch(e: any) {
-          setError(e.message);
+      } catch (e) {
+          setError(errMsg(e));
       } finally {
           setActionLoading(false);
       }
@@ -1207,8 +1243,8 @@ function isImage(path: string) {
               setBisectStatus(output);
           }
           await loadRepo(historyLimit);
-      } catch(e: any) {
-          setError(e.message);
+      } catch (e) {
+          setError(errMsg(e));
       } finally {
           setActionLoading(false);
       }
@@ -1220,8 +1256,8 @@ function isImage(path: string) {
           await bisectReset(repoPath);
           setBisectActive(false);
           await loadRepo(historyLimit);
-      } catch(e: any) {
-          setError(e.message);
+      } catch (e) {
+          setError(errMsg(e));
       } finally {
           setActionLoading(false);
       }
@@ -1229,8 +1265,8 @@ function isImage(path: string) {
 
   const handleArchive = async (commitId: string) => {
        // Open Save Dialog via Electron
-       if (typeof window !== 'undefined' && (window as any).require) {
-          const { ipcRenderer } = (window as any).require('electron');
+       if (typeof window !== 'undefined' && (window as { require?: NodeRequire }).require) {
+          const { ipcRenderer } = (window as { require: NodeRequire }).require('electron');
           const { canceled, filePath } = await ipcRenderer.invoke('dialog:saveFile', {
               defaultPath: `archive-${commitId.substring(0,7)}.zip`
           });
@@ -1240,8 +1276,8 @@ function isImage(path: string) {
           try {
               await gitArchive(repoPath, commitId, filePath);
               alert(`Successfully exported to ${filePath}`);
-          } catch(e: any) {
-              setError(e.message);
+          } catch (e) {
+              setError(errMsg(e));
           } finally {
               setActionLoading(false);
           }
@@ -1253,8 +1289,8 @@ function isImage(path: string) {
       try {
           await gitGc(repoPath);
           alert("Repository optimized (Garbage Collection complete).");
-      } catch(e: any) {
-          setError(e.message);
+      } catch (e) {
+          setError(errMsg(e));
       } finally {
           setActionLoading(false);
       }
@@ -1485,7 +1521,7 @@ function isImage(path: string) {
                                             try {
                                                 await dropStashElectron(repoPath, i);
                                                 await loadRepo(historyLimit);
-                                            } catch(e: any) { setError(e.message); }
+                                            } catch (e) { setError(errMsg(e)); }
                                             finally { setActionLoading(false); }
                                         }}>
                                             Drop Stash
@@ -1586,24 +1622,86 @@ function isImage(path: string) {
               >
                   <RefreshCw className={`h-4 w-4 ${actionLoading ? 'animate-spin' : ''}`} />
               </Button>
-              <Button 
-                variant="outline" 
-                size="sm" 
-                onClick={handlePull} 
-                disabled={actionLoading || !branches.some(b => b.isRemote)} 
-                title="Pull"
-              >
-                  <ArrowDown className="h-4 w-4 mr-1" /> Pull
-              </Button>
-              <Button 
-                variant="outline" 
-                size="sm" 
-                onClick={handlePush} 
-                disabled={actionLoading || !branches.some(b => b.isRemote)} 
-                title="Push"
-              >
-                  <ArrowUp className="h-4 w-4 mr-1" /> Push
-              </Button>
+              <div className="flex items-center">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="rounded-r-none"
+                    onClick={handlePull}
+                    disabled={actionLoading || !branches.some(b => b.isRemote)}
+                    title={`Pull (${pullStrategy})`}
+                  >
+                      <ArrowDown className="h-4 w-4 mr-1" /> Pull
+                  </Button>
+                  <select
+                      className="h-8 rounded-r-md border border-l-0 border-input bg-transparent px-1 text-[10px] text-muted-foreground outline-none"
+                      value={pullStrategy}
+                      onChange={(e) => setPullStrategy(e.target.value as 'merge' | 'rebase' | 'ff-only')}
+                      disabled={actionLoading}
+                      title="Pull strategy"
+                  >
+                      <option value="merge">merge</option>
+                      <option value="rebase">rebase</option>
+                      <option value="ff-only">ff-only</option>
+                  </select>
+              </div>
+              <div className="flex items-center">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="rounded-r-none"
+                    onClick={() => handlePush()}
+                    disabled={actionLoading || !branches.some(b => b.isRemote)}
+                    title="Push"
+                  >
+                      <ArrowUp className="h-4 w-4 mr-1" /> Push
+                  </Button>
+                  <Popover open={isPushOptionsOpen} onOpenChange={setIsPushOptionsOpen}>
+                      <PopoverTrigger asChild>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="rounded-l-none border-l-0 px-1"
+                            disabled={actionLoading || !branches.some(b => b.isRemote)}
+                            title="Push options"
+                          >
+                              <ChevronDown className="h-3 w-3" />
+                          </Button>
+                      </PopoverTrigger>
+                      <PopoverContent className="w-64 p-3" align="end">
+                          <div className="space-y-3">
+                              <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Push options</div>
+                              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                                  <Checkbox checked={pushForceWithLease} onCheckedChange={(v) => setPushForceWithLease(v === true)} />
+                                  Force with lease
+                              </label>
+                              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                                  <Checkbox checked={pushWithTags} onCheckedChange={(v) => setPushWithTags(v === true)} />
+                                  Push tags
+                              </label>
+                              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                                  <Checkbox checked={pushSetUpstream} onCheckedChange={(v) => setPushSetUpstream(v === true)} />
+                                  Set upstream
+                              </label>
+                              <Button
+                                size="sm"
+                                className="w-full"
+                                disabled={actionLoading}
+                                onClick={() => {
+                                    setIsPushOptionsOpen(false);
+                                    handlePush({
+                                        forceWithLease: pushForceWithLease,
+                                        pushTags: pushWithTags,
+                                        setUpstream: pushSetUpstream,
+                                    });
+                                }}
+                              >
+                                  <ArrowUp className="h-4 w-4 mr-1" /> Push with options
+                              </Button>
+                          </div>
+                      </PopoverContent>
+                  </Popover>
+              </div>
           </div>
         </div>
 
@@ -1641,7 +1739,7 @@ function isImage(path: string) {
                         >
                             <RefreshCw className="h-3 w-3" />
                         </Button>
-                        {status?.files?.some((f: any) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified") && (
+                        {status?.files?.some((f: GitFileEntry) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified") && (
                             <Button variant="ghost" size="sm" onClick={async () => {
                                 if (!status?.files) return;
                                 setActionLoading(true);
@@ -1652,12 +1750,12 @@ function isImage(path: string) {
                                         }
                                     }
                                     await loadRepo(historyLimit);
-                                } catch (e: any) { setError(e.message); } finally { setActionLoading(false); }
+                                } catch (e) { setError(errMsg(e)); } finally { setActionLoading(false); }
                             }} className="h-7 text-[10px]">
                                 Stage All
                             </Button>
                         )}
-                        {status?.files?.some((f: any) => f.status.includes("Staged") || f.status.includes("Index")) && (
+                        {status?.files?.some((f: GitFileEntry) => f.status.includes("Staged") || f.status.includes("Index")) && (
                             <Button variant="ghost" size="sm" onClick={async () => {
                                 if (!status?.files) return;
                                 setActionLoading(true);
@@ -1668,12 +1766,12 @@ function isImage(path: string) {
                                         }
                                     }
                                     await loadRepo(historyLimit);
-                                } catch (e: any) { setError(e.message); } finally { setActionLoading(false); }
+                                } catch (e) { setError(errMsg(e)); } finally { setActionLoading(false); }
                             }} className="h-7 text-[10px]">
                                 Unstage All
                             </Button>
                         )}
-                        {status?.files?.length > 0 && (
+                        {(status?.files?.length ?? 0) > 0 && (
                             <Button variant="ghost" size="sm" onClick={handleRestoreAll} className="h-7 text-[10px] text-destructive hover:text-destructive hover:bg-destructive/10">
                                 Discard All
                             </Button>
@@ -1704,7 +1802,7 @@ function isImage(path: string) {
                                     if(!confirm("Soft Reset? Keeps changes staged.")) return;
                                     setActionLoading(true);
                                     try { await reset(repoPath, selectedCommit.id, 'soft'); await loadRepo(historyLimit); }
-                                    catch(e: any) { setError(e.message); }
+                                    catch (e) { setError(errMsg(e)); }
                                     finally { setActionLoading(false); }
                                 }}>
                                     Soft (Keep Staged)
@@ -1713,7 +1811,7 @@ function isImage(path: string) {
                                     if(!confirm("Mixed Reset? Keeps changes unstaged.")) return;
                                     setActionLoading(true);
                                     try { await reset(repoPath, selectedCommit.id, 'mixed'); await loadRepo(historyLimit); }
-                                    catch(e: any) { setError(e.message); }
+                                    catch (e) { setError(errMsg(e)); }
                                     finally { setActionLoading(false); }
                                 }}>
                                     Mixed (Keep Unstaged)
@@ -1722,7 +1820,7 @@ function isImage(path: string) {
                                     if(!confirm("HARD Reset? DISCARDS ALL CHANGES.")) return;
                                     setActionLoading(true);
                                     try { await reset(repoPath, selectedCommit.id, 'hard'); await loadRepo(historyLimit); }
-                                    catch(e: any) { setError(e.message); }
+                                    catch (e) { setError(errMsg(e)); }
                                     finally { setActionLoading(false); }
                                 }}>
                                     Hard (Discard Changes)
@@ -1742,7 +1840,7 @@ function isImage(path: string) {
                              try {
                                  await revertCommit(repoPath, selectedCommit.id);
                                  await loadRepo(historyLimit);
-                             } catch(e: any) { setError(e.message); }
+                             } catch (e) { setError(errMsg(e)); }
                              finally { setActionLoading(false); }
                         }}>
                             Revert Commit
@@ -1798,14 +1896,14 @@ function isImage(path: string) {
                         <div className="flex-1 flex flex-col min-h-0 border-b bg-background">
                             <div className="p-2 pb-0 flex-shrink-0 bg-background z-10">
                                 <div className="px-2 py-1 text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
-                                    <span>Staged Changes ({status?.files?.filter((f: any) => f.status.includes("Staged")).length || 0})</span>
+                                    <span>Staged Changes ({status?.files?.filter((f: GitFileEntry) => f.status.includes("Staged")).length || 0})</span>
                                     <div className="flex gap-1">
                                         <Button 
                                             variant="ghost" 
                                             size="sm" 
                                             className="h-5 px-2 text-[10px]"
                                             onClick={async () => {
-                                                const staged = status?.files?.filter((f: any) => f.status.includes("Staged")) || [];
+                                                const staged = status?.files?.filter((f: GitFileEntry) => f.status.includes("Staged")) || [];
                                                 if (staged.length === 0) return;
                                                 setActionLoading(true);
                                                 try {
@@ -1813,7 +1911,7 @@ function isImage(path: string) {
                                                         await unstageFile(repoPath, f.path);
                                                     }
                                                     await loadRepo(historyLimit);
-                                                } catch (e: any) { setError(e.message); } finally { setActionLoading(false); }
+                                                } catch (e) { setError(errMsg(e)); } finally { setActionLoading(false); }
                                             }}
                                         >
                                             Unstage All
@@ -1823,7 +1921,7 @@ function isImage(path: string) {
                                             size="sm" 
                                             className="h-5 px-2 text-[10px] text-destructive hover:text-destructive hover:bg-destructive/10"
                                             onClick={async () => {
-                                                const staged = status?.files?.filter((f: any) => f.status.includes("Staged")) || [];
+                                                const staged = status?.files?.filter((f: GitFileEntry) => f.status.includes("Staged")) || [];
                                                 if (staged.length === 0) return;
                                                 if (!confirm("Discard all staged changes? This cannot be undone.")) return;
                                                 setActionLoading(true);
@@ -1832,7 +1930,7 @@ function isImage(path: string) {
                                                         await discardPath(repoPath, f.path);
                                                     }
                                                     await loadRepo(historyLimit);
-                                                } catch (e: any) { setError(e.message); } finally { setActionLoading(false); }
+                                                } catch (e) { setError(errMsg(e)); } finally { setActionLoading(false); }
                                             }}
                                         >
                                             Discard All
@@ -1843,26 +1941,26 @@ function isImage(path: string) {
                             <ScrollArea className="flex-1 min-h-0">
                                 <div className="p-2 pt-0">
                                     <FileTree 
-                                        files={status?.files?.filter((f: any) => f.status.includes("Staged") || f.status.includes("Index")) || []}
+                                        files={status?.files?.filter((f: GitFileEntry) => f.status.includes("Staged") || f.status.includes("Index")) || []}
                                         selectedFile={selectedFile}
                                         onFileClick={(path) => { setSelectedCommit(null); handleFileClick(path, true); }}
                                         onToggleStage={async (file) => {
                                             try { await unstageFile(repoPath, file.path); await loadRepo(historyLimit); }
-                                            catch(e: any) { setError(e.message); }
+                                            catch (e) { setError(errMsg(e)); }
                                         }}
                                         viewMode={viewMode}
                                         onResolve={async (file) => {
                                             try { await stageFile(repoPath, file.path); await loadRepo(historyLimit); }
-                                            catch (err: any) { setError(err.message); }
+                                            catch (err) { setError(errMsg(err)); }
                                         }}
                                         onIgnore={handleIgnoreFile}
                                         onHistory={handleFileHistory}
                                         onDelete={async (path) => {
                                             if (!confirm(`Are you sure you want to delete ${path}? This uses 'git rm' and stages the deletion.`)) return;
-                                            try { await gitRm(repoPath, path); await loadRepo(historyLimit); } catch(e: any) { setError(e.message); }
+                                            try { await gitRm(repoPath, path); await loadRepo(historyLimit); } catch (e) { setError(errMsg(e)); }
                                         }}
                                         onRename={async (oldPath, newPath) => {
-                                            try { await gitMv(repoPath, oldPath, newPath); await loadRepo(historyLimit); } catch(e: any) { setError(e.message); }
+                                            try { await gitMv(repoPath, oldPath, newPath); await loadRepo(historyLimit); } catch (e) { setError(errMsg(e)); }
                                         }}
                                         onStash={handleStashFile}
                                         onDiscard={handleDiscardFile}
@@ -1876,14 +1974,14 @@ function isImage(path: string) {
                         <div className="flex-1 flex flex-col min-h-0 bg-background">
                             <div className="p-2 pb-0 flex-shrink-0 bg-background z-10">
                                 <div className="px-2 py-1 text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
-                                    <span>Unstaged Changes ({status?.files?.filter((f: any) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified").length || 0})</span>
+                                    <span>Unstaged Changes ({status?.files?.filter((f: GitFileEntry) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified").length || 0})</span>
                                     <div className="flex gap-1">
                                         <Button 
                                             variant="ghost" 
                                             size="sm" 
                                             className="h-5 px-2 text-[10px]"
                                             onClick={async () => {
-                                                const unstaged = status?.files?.filter((f: any) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified") || [];
+                                                const unstaged = status?.files?.filter((f: GitFileEntry) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified") || [];
                                                 if (unstaged.length === 0) return;
                                                 setActionLoading(true);
                                                 try {
@@ -1891,7 +1989,7 @@ function isImage(path: string) {
                                                         await stageFile(repoPath, f.path);
                                                     }
                                                     await loadRepo(historyLimit);
-                                                } catch (e: any) { setError(e.message); } finally { setActionLoading(false); }
+                                                } catch (e) { setError(errMsg(e)); } finally { setActionLoading(false); }
                                             }}
                                         >
                                             Stage All
@@ -1901,7 +1999,7 @@ function isImage(path: string) {
                                             size="sm" 
                                             className="h-5 px-2 text-[10px] text-destructive hover:text-destructive hover:bg-destructive/10"
                                             onClick={async () => {
-                                                const unstaged = status?.files?.filter((f: any) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified") || [];
+                                                const unstaged = status?.files?.filter((f: GitFileEntry) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified") || [];
                                                 if (unstaged.length === 0) return;
                                                 if (!confirm("Discard all unstaged changes? This cannot be undone.")) return;
                                                 setActionLoading(true);
@@ -1910,7 +2008,7 @@ function isImage(path: string) {
                                                         await discardUnstaged(repoPath, f.path);
                                                     }
                                                     await loadRepo(historyLimit);
-                                                } catch (e: any) { setError(e.message); } finally { setActionLoading(false); }
+                                                } catch (e) { setError(errMsg(e)); } finally { setActionLoading(false); }
                                             }}
                                         >
                                             Discard All
@@ -1921,26 +2019,26 @@ function isImage(path: string) {
                             <ScrollArea className="flex-1 min-h-0">
                                 <div className="p-2 pt-0">
                                     <FileTree 
-                                        files={status?.files?.filter((f: any) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified") || []}
+                                        files={status?.files?.filter((f: GitFileEntry) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified") || []}
                                         selectedFile={selectedFile}
                                         onFileClick={(path) => { setSelectedCommit(null); handleFileClick(path, false); }}
                                         onToggleStage={async (file) => {
                                             try { await stageFile(repoPath, file.path); await loadRepo(historyLimit); }
-                                            catch(e: any) { setError(e.message); }
+                                            catch (e) { setError(errMsg(e)); }
                                         }}
                                         viewMode={viewMode}
                                         onResolve={async (file) => {
                                             try { await stageFile(repoPath, file.path); await loadRepo(historyLimit); }
-                                            catch (err: any) { setError(err.message); }
+                                            catch (err) { setError(errMsg(err)); }
                                         }}
                                         onIgnore={handleIgnoreFile}
                                         onHistory={handleFileHistory}
                                         onDelete={async (path) => {
                                             if (!confirm(`Are you sure you want to delete ${path}? This uses 'git rm' and stages the deletion.`)) return;
-                                            try { await gitRm(repoPath, path); await loadRepo(historyLimit); } catch(e: any) { setError(e.message); }
+                                            try { await gitRm(repoPath, path); await loadRepo(historyLimit); } catch (e) { setError(errMsg(e)); }
                                         }}
                                         onRename={async (oldPath, newPath) => {
-                                            try { await gitMv(repoPath, oldPath, newPath); await loadRepo(historyLimit); } catch(e: any) { setError(e.message); }
+                                            try { await gitMv(repoPath, oldPath, newPath); await loadRepo(historyLimit); } catch (e) { setError(errMsg(e)); }
                                         }}
                                         onStash={handleStashFile}
                                         onDiscard={handleDiscardFile}
@@ -1961,13 +2059,13 @@ function isImage(path: string) {
                                 viewMode={viewMode}
                                 onResolve={async (file) => {
                                     try { await stageFile(repoPath, file.path); await loadRepo(historyLimit); }
-                                    catch (err: any) { setError(err.message); }
+                                    catch (err) { setError(errMsg(err)); }
                                 }}
                                 onIgnore={handleIgnoreFile}
                                 onHistory={handleFileHistory}
                                 onDelete={async (path) => {
                                     if (!confirm(`Are you sure you want to delete ${path}? This uses 'git rm' and stages the deletion.`)) return;
-                                    try { await gitRm(repoPath, path); await loadRepo(historyLimit); } catch(e: any) { setError(e.message); }
+                                    try { await gitRm(repoPath, path); await loadRepo(historyLimit); } catch (e) { setError(errMsg(e)); }
                                 }}
                             />
                         </div>
@@ -2016,7 +2114,7 @@ function isImage(path: string) {
                             >
                                 <Undo className="h-3.5 w-3.5" />
                             </Button>
-                            {status?.files?.length > 0 && (
+                            {(status?.files?.length ?? 0) > 0 && (
                                 <Button variant="ghost" size="sm" className="h-6 px-2 text-[10px]" onClick={handleStashPush} title="Stash Changes">
                                     <Archive className="h-3.5 w-3.5 mr-1" /> Stash
                                 </Button>
@@ -2054,13 +2152,13 @@ function isImage(path: string) {
                         value={commitMessage}
                         onChange={(e) => setCommitMessage(e.target.value)}
                         className="text-xs resize-none h-20 shadow-none border-muted"
-                        disabled={!amend && !status?.files?.some((f: any) => f.status.includes("Index") || f.status === "Staged")}
+                        disabled={!amend && !status?.files?.some((f: GitFileEntry) => f.status.includes("Index") || f.status === "Staged")}
                     />
                     <Button 
                         size="sm" 
                         className="w-full" 
                         onClick={handleCommit} 
-                        disabled={isCommitting || !commitMessage || (!amend && !status?.files?.some((f: any) => f.status.includes("Index") || f.status === "Staged"))}
+                        disabled={isCommitting || !commitMessage || (!amend && !status?.files?.some((f: GitFileEntry) => f.status.includes("Index") || f.status === "Staged"))}
                     >
                         {isCommitting ? 'Committing...' : (amend ? 'Amend Commit' : 'Commit')}
                     </Button>
@@ -2085,14 +2183,25 @@ function isImage(path: string) {
                             <span className="font-mono font-bold truncate">{selectedFile}</span>
                             <div className="flex items-center bg-muted/50 rounded p-0.5">
                                 {viewMode === 'workdir' && (
-                                    <Button 
-                                        variant={isPatchMode ? 'secondary' : 'ghost'}
-                                        size="sm"
-                                        className="h-6 px-2 text-[10px]"
-                                        onClick={() => setIsPatchMode(!isPatchMode)}
-                                    >
-                                        <Layers className="h-3 w-3 mr-1" /> Patch
-                                    </Button>
+                                    <>
+                                        <Button
+                                            variant={isPatchMode ? 'secondary' : 'ghost'}
+                                            size="sm"
+                                            className="h-6 px-2 text-[10px]"
+                                            onClick={() => { setIsPatchMode(!isPatchMode); setIsHunkMode(false); }}
+                                        >
+                                            <Layers className="h-3 w-3 mr-1" /> Patch
+                                        </Button>
+                                        <Button
+                                            variant={isHunkMode ? 'secondary' : 'ghost'}
+                                            size="sm"
+                                            className="h-6 px-2 text-[10px]"
+                                            onClick={() => { setIsHunkMode(!isHunkMode); setIsPatchMode(false); }}
+                                            title="Stage, unstage or discard individual hunks"
+                                        >
+                                            <ListChecks className="h-3 w-3 mr-1" /> Hunks
+                                        </Button>
+                                    </>
                                 )}
                                 <Button 
                                     variant={diffMode === 'side-by-side' ? 'secondary' : 'ghost'}
@@ -2136,19 +2245,27 @@ function isImage(path: string) {
                      <div className="flex-1 p-2 overflow-hidden">
                         {diffData.isImage ? (
                             <ImageDiffView 
-                                originalUrl={diffData.originalUrl} 
-                                modifiedUrl={diffData.modifiedUrl} 
+                                originalUrl={diffData.originalUrl ?? ''} 
+                                modifiedUrl={diffData.modifiedUrl ?? ''} 
                                 fileName={selectedFile} 
                             />
+                        ) : isHunkMode && viewMode === 'workdir' ? (
+                            <HunkView
+                                repoPath={repoPath}
+                                filePath={selectedFile}
+                                onChanged={() => {
+                                    loadRepo(historyLimit); // Refresh status lists
+                                }}
+                            />
                         ) : isPatchMode && diffData.patch ? (
-                            <PatchView 
-                                diff={diffData.patch} 
-                                repoPath={repoPath} 
+                            <PatchView
+                                diff={diffData.patch}
+                                repoPath={repoPath}
                                 onStage={() => {
                                     handleFileClick(selectedFile); // Reload
                                     loadRepo(historyLimit); // Refresh status
                                 }}
-                                isStaged={diffData.isStaged}
+                                isStaged={!!diffData.isStaged}
                             />
                         ) : (
                             diffData.modifiedContent?.includes('<<<<<<<') && diffData.modifiedContent?.includes('=======') && diffData.modifiedContent?.includes('>>>>>>>') ? (
@@ -2164,15 +2281,15 @@ function isImage(path: string) {
                             ) : (
                                 useInternalDiff ? (
                                     <InternalDiffView 
-                                        original={diffData.originalContent} 
-                                        modified={diffData.modifiedContent} 
+                                        original={diffData.originalContent ?? ''} 
+                                        modified={diffData.modifiedContent ?? ''} 
                                         language={getLanguageFromPath(selectedFile)}
                                         renderSideBySide={diffMode === 'side-by-side'}
                                     />
                                 ) : (
                                     <DiffView 
-                                        original={diffData.originalContent} 
-                                        modified={diffData.modifiedContent} 
+                                        original={diffData.originalContent ?? ''} 
+                                        modified={diffData.modifiedContent ?? ''} 
                                         language={getLanguageFromPath(selectedFile)}
                                         theme={theme === 'dark' ? 'vs-dark' : 'vs-light'}
                                         renderSideBySide={diffMode === 'side-by-side'}
@@ -2192,7 +2309,7 @@ function isImage(path: string) {
                                                             value={activeGraphView}
                                                             onChange={(e) => handleGraphViewChange(e.target.value)}
                                                         >
-                                                            {Object.entries(graphViews).map(([key, v]: [string, any]) => (
+                                                            {Object.entries(graphViews).map(([key, v]) => (
                                                                 <option key={key} value={key}>{v.label}</option>
                                                             ))}
                                                         </select>
@@ -2260,7 +2377,7 @@ function isImage(path: string) {
                                             </div>
                                             <div className="flex items-center gap-1">
                                                 <Calendar className="h-3 w-3" />
-                                                <span>{new Date(selectedCommit.timestamp || selectedCommit.date).toLocaleString()}</span>
+                                                <span>{new Date(selectedCommit.timestamp || selectedCommit.date || 0).toLocaleString()}</span>
                                             </div>
                                             <div className="font-mono bg-muted px-2 py-0.5 rounded select-all">
                                                 {selectedCommit.id}
@@ -2318,10 +2435,11 @@ function isImage(path: string) {
         </div>
       </div>
 
-      <RebaseDialog 
-        open={isRebaseOpen} 
-        onOpenChange={setIsRebaseOpen} 
-        commits={rebaseCommits} 
+      <RebaseDialog
+        key={`rebase-${isRebaseOpen}-${rebaseCommits.map((c) => c.id).join(',')}`}
+        open={isRebaseOpen}
+        onOpenChange={setIsRebaseOpen}
+        commits={rebaseCommits}
         onConfirm={onRebaseConfirm}
         targetBranch={rebaseTarget}
       />
@@ -2479,7 +2597,7 @@ function isImage(path: string) {
         repoPath={repoPath}
         hasHistory={history.length > 0}
         hasRemotes={branches.some(b => b.isRemote)}
-        hasStagedChanges={!!status?.files?.some((f: any) => f.status.includes("Index") || f.status === "Staged")}
+        hasStagedChanges={!!status?.files?.some((f: GitFileEntry) => f.status.includes("Index") || f.status === "Staged")}
         theme={theme}
         actions={{
             fetch: handleFetch,
@@ -2533,8 +2651,8 @@ function isImage(path: string) {
           <div className="flex items-center gap-3">
               {status?.files && (
                   <>
-                      <span>{status.files.filter((f: any) => f.status.includes("Staged") || f.status.includes("Index")).length} staged</span>
-                      <span>{status.files.filter((f: any) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified").length} unstaged</span>
+                      <span>{status.files.filter((f: GitFileEntry) => f.status.includes("Staged") || f.status.includes("Index")).length} staged</span>
+                      <span>{status.files.filter((f: GitFileEntry) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified").length} unstaged</span>
                   </>
               )}
               <span 

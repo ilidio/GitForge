@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Archive, Trash, RotateCcw } from 'lucide-react';
+import { Trash, RotateCcw } from 'lucide-react';
 
 function timeAgo(date: Date) {
     const seconds = Math.floor((new Date().getTime() - date.getTime()) / 1000);
@@ -29,7 +29,7 @@ function timeAgo(date: Date) {
 interface StashDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
-    stashes: any[];
+    stashes: { index: number; message: string; timestamp?: string }[];
     onPop: (index: number) => void;
     onDrop: (index: number) => void;
     onApply?: (index: number) => void;
