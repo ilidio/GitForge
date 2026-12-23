@@ -23,6 +23,9 @@ const DEV_URL = /^http:\/\/localhost:\d+$/.test(process.env.GITFORGE_DEV_URL || 
 const WRITABLE_CONFIG = /^(user\.(name|email)|github\.(token|tokenhost)|color\.ui|core\.excludesfile|gitflow\.(branch|prefix)\.[a-z]+)$/;
 
 (async () => {
+    // Only the packaged app serves files. Loading electron-serve elsewhere (tests)
+    // pulls in the real Electron, which may download its binary first.
+    if (!app.isPackaged) return;
     try {
         const serve = (await import('electron-serve')).default;
         loadURL = serve({ directory: 'out' });
