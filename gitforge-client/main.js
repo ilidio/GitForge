@@ -146,9 +146,26 @@ function createMenu() {
     Menu.setApplicationMenu(menu);
 }
 
+function stopSidecar() {
+  if (!sidecarProcess) return;
+  const { pid } = sidecarProcess;
+  if (!app.isPackaged && pid) {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/pid', String(pid), '/T', '/F']);
+      return;
+    }
+    try {
+      process.kill(-pid);
+      return;
+    } catch {
+      // The group is already gone
+    }
+  }
+  sidecarProcess.kill();
+}
+
 function startSidecar() {
   const isWindows = process.platform === 'win32';
-  const isMac = process.platform === 'darwin';
   const dotnetCmd = isWindows ? 'dotnet.exe' : 'dotnet';
   const env = { ...process.env, GITFORGE_TOKEN: sidecarToken };
 
@@ -156,12 +173,14 @@ function startSidecar() {
     console.log('Starting sidecar in dev mode...');
     const serverPath = path.resolve(__dirname, '..', 'gitforge-server');
     
-    // In dev mode, we use 'dotnet run'. On Mac, shell: true helps pick up the environment.
+    // 'dotnet run' starts the server as a child of its own, so outside Windows it
+    // gets its own process group, which stopSidecar() signals as a whole.
     sidecarProcess = spawn(dotnetCmd, ['run', '--project', 'GitForge.Server.csproj'], {
       cwd: serverPath,
       env,
       stdio: 'inherit',
-      shell: isWindows || isMac
+      shell: isWindows,
+      detached: !isWindows
     });
   } else {
     const binaryName = isWindows ? 'GitForge.Server.exe' : 'GitForge.Server';
@@ -986,9 +1005,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   terminals.killAll();
-  if (sidecarProcess) {
-    sidecarProcess.kill();
-  }
+  stopSidecar();
 });
 
 app.on('activate', () => {
