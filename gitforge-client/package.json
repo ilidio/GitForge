@@ -15,7 +15,7 @@
     "dev": "node scripts/dev.js",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint src main.js preload.js git.js discard.js safe-fs.js terminal.js terminal-window.js terminal-window navigation.js scripts",
+    "lint": "eslint src main.js preload.js git.js tool-path.js discard.js safe-fs.js terminal.js terminal-window.js terminal-window navigation.js scripts",
     "electron": "electron .",
     "dist": "next build && electron-builder",
     "prod": "cd .. && ./publish-server.sh && cd gitforge-client && npm run dist",
@@ -39,6 +39,7 @@
     "files": [
       "main.js",
       "git.js",
+      "tool-path.js",
       "preload.js",
       "discard.js",
       "safe-fs.js",

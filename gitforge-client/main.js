@@ -9,6 +9,9 @@ const { appendToGitignore, writeConflictedFile, outsideGitDir } = require('./saf
 const { createTerminalWindows } = require('./terminal-window');
 const { restrictNavigation } = require('./navigation');
 
+// The sidecar and every git call inherit this
+process.env.PATH = require('./tool-path').withToolDirs(process.env.PATH);
+
 let loadURL;
 
 // Where `next dev` is listening (see scripts/dev.js). Never used when packaged,
