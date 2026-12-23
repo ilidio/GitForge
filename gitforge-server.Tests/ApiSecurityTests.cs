@@ -34,9 +34,12 @@ public class ApiSecurityTests : IDisposable
     public void Dispose()
     {
         _factory.Dispose();
-        foreach (var file in Directory.GetFiles(_repo, "*", SearchOption.AllDirectories))
+        // Never walk into links: "dirlink" points at a parent of the repository, which
+        // Windows follows forever. Hidden files (.git) still have to be included.
+        var withoutLinks = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+        foreach (var file in Directory.EnumerateFiles(_repo, "*", withoutLinks))
         {
-            if (new FileInfo(file).LinkTarget == null) File.SetAttributes(file, FileAttributes.Normal);
+            File.SetAttributes(file, FileAttributes.Normal);
         }
         Directory.Delete(_root, true);
     }
