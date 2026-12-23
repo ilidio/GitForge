@@ -47,6 +47,48 @@ public class RepositoryController : ControllerBase
         return (process.ExitCode, stdout, stderr);
     }
 
+    private const string OutsideRepositoryMessage = "Path is outside the repository.";
+
+    /// <summary>
+    /// Maps a repository-relative path to disk. Returns null when it is absolute or
+    /// ends up outside the working directory, either through ".." or a symlink.
+    /// </summary>
+    private static string? ResolveInWorkingDirectory(Repository repo, string filePath)
+    {
+        var workingDirectory = repo.Info.WorkingDirectory;
+        if (workingDirectory == null || Path.IsPathRooted(filePath)) return null;
+
+        try
+        {
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workingDirectory));
+            var fullPath = Path.GetFullPath(Path.Combine(root, filePath));
+            var realRoot = ResolveLinks(root);
+            var realPath = ResolveLinks(fullPath);
+            return realPath.StartsWith(realRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                ? fullPath
+                : null;
+        }
+        catch (IOException)
+        {
+            return null; // e.g. a symlink loop
+        }
+    }
+
+    /// <summary>Follows symlinks in every segment of an absolute path.</summary>
+    private static string ResolveLinks(string fullPath, int depth = 0)
+    {
+        if (depth > 40) throw new IOException("Too many levels of symbolic links.");
+
+        var current = Path.GetPathRoot(fullPath)!;
+        foreach (var segment in fullPath[current.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, segment);
+            var target = new FileInfo(current).ResolveLinkTarget(returnFinalTarget: true);
+            if (target != null) current = ResolveLinks(Path.GetFullPath(target.FullName), depth + 1);
+        }
+        return current;
+    }
+
     private static readonly Regex HunkHeaderRegex =
         new(@"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", RegexOptions.Compiled);
 
@@ -143,6 +185,8 @@ public class RepositoryController : ControllerBase
             string subPatch;
             using (var repo = new Repository(repoPath))
             {
+                if (ResolveInWorkingDirectory(repo, filePath) == null) return BadRequest(OutsideRepositoryMessage);
+
                 var entry = GetPatchEntry(repo, filePath, fromStagedDiff);
                 if (entry == null) return NotFound("No changes found for the specified file.");
                 if (entry.IsBinaryComparison) return BadRequest("Hunk operations are not supported for binary files.");
@@ -252,6 +296,8 @@ public class RepositoryController : ControllerBase
         try
         {
             using var repo = new Repository(repoPath);
+            if (ResolveInWorkingDirectory(repo, filePath) == null) return BadRequest(OutsideRepositoryMessage);
+
             var entry = GetPatchEntry(repo, filePath, staged);
             if (entry == null) return Ok(new GitFileHunks(filePath, false, new List<GitDiffHunk>()));
             if (entry.IsBinaryComparison) return Ok(new GitFileHunks(filePath, true, new List<GitDiffHunk>()));
@@ -536,7 +582,7 @@ public class RepositoryController : ControllerBase
     // ------------------------------------------------------------------
 
     [HttpPost("branch/create")]
-    public IActionResult CreateBranch([FromQuery] string repoPath, [FromQuery] string branchName, [FromQuery] string fromCommit)
+    public IActionResult CreateBranch([FromQuery] string repoPath, [FromQuery] string branchName, [FromQuery] string? fromCommit = null)
     {
         try
         {
@@ -1001,10 +1047,12 @@ public class RepositoryController : ControllerBase
             using var repo = new Repository(repoPath);
             // Whole-file view used by the side-by-side editor. Hunk-level data
             // is served by GET diff/hunks.
+            var fullPath = ResolveInWorkingDirectory(repo, filePath);
+            if (fullPath == null) return BadRequest(OutsideRepositoryMessage);
+
             var blob = repo.Head.Tip[filePath]?.Target as Blob;
             var originalContent = blob?.GetContentText() ?? "";
 
-            var fullPath = Path.Combine(repoPath, filePath);
             var modifiedContent = System.IO.File.Exists(fullPath) ? System.IO.File.ReadAllText(fullPath) : "";
 
             return Ok(new GitFileDiff(filePath, originalContent, modifiedContent));

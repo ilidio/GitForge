@@ -56,7 +56,7 @@ public class RepositoryControllerTests : IDisposable
         var controller = new RepositoryController();
         var branchName = "test-branch";
 
-        var result = controller.CreateBranch(_testRepoPath, branchName, null!);
+        var result = controller.CreateBranch(_testRepoPath, branchName);
 
         Assert.IsType<OkResult>(result);
         using var repo = new Repository(_testRepoPath);
