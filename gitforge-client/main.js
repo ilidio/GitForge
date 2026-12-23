@@ -11,6 +11,12 @@ const { restrictNavigation } = require('./navigation');
 
 let loadURL;
 
+// Where `next dev` is listening (see scripts/dev.js). Never used when packaged,
+// and only a localhost address is accepted.
+const DEV_URL = /^http:\/\/localhost:\d+$/.test(process.env.GITFORGE_DEV_URL || '')
+    ? process.env.GITFORGE_DEV_URL
+    : 'http://localhost:3000';
+
 const WRITABLE_CONFIG = /^(user\.(name|email)|github\.(token|tokenhost)|color\.ui|core\.excludesfile|gitflow\.(branch|prefix)\.[a-z]+)$/;
 
 (async () => {
@@ -168,6 +174,8 @@ function startSidecar() {
   const isWindows = process.platform === 'win32';
   const dotnetCmd = isWindows ? 'dotnet.exe' : 'dotnet';
   const env = { ...process.env, GITFORGE_TOKEN: sidecarToken };
+  delete env.GITFORGE_DEV_ORIGIN;
+  if (!app.isPackaged) env.GITFORGE_DEV_ORIGIN = DEV_URL;
 
   if (!app.isPackaged) {
     console.log('Starting sidecar in dev mode...');
@@ -230,7 +238,7 @@ async function createWindow() {
 
   const window = mainWindow;
   const contents = window.webContents;
-  restrictNavigation(contents, app.isPackaged ? 'app://-' : 'http://localhost:3000', shell);
+  restrictNavigation(contents, app.isPackaged ? 'app://-' : DEV_URL, shell);
   window.on('closed', () => {
     if (mainWindow !== window) return;
     mainWindow = null;
@@ -246,7 +254,7 @@ async function createWindow() {
   if (app.isPackaged) {
       await loadURL(mainWindow);
   } else {
-      await mainWindow.loadURL('http://localhost:3000');
+      await mainWindow.loadURL(DEV_URL);
       mainWindow.webContents.openDevTools();
   }
 }

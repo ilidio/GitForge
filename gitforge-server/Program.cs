@@ -15,7 +15,13 @@ builder.Services.AddOpenApi();
 builder.Services.AddHttpClient("github", client => client.Timeout = TimeSpan.FromSeconds(30));
 
 // Only the renderer may call this API: Next.js in dev, electron-serve when packaged.
-string[] allowedOrigins = ["http://localhost:3000", "app://-"];
+// `npm run dev` moves Next.js to another port when 3000 is taken.
+var devOrigin = builder.Configuration["GITFORGE_DEV_ORIGIN"];
+if (devOrigin == null || !System.Text.RegularExpressions.Regex.IsMatch(devOrigin, @"^http://localhost:[0-9]+\z"))
+{
+    devOrigin = "http://localhost:3000";
+}
+string[] allowedOrigins = [devOrigin, "app://-"];
 
 builder.Services.AddCors(options =>
 {

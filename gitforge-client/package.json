@@ -12,7 +12,7 @@
   "private": true,
   "main": "main.js",
   "scripts": {
-    "dev": "concurrently \"next dev\" \"wait-on http://localhost:3000 && electron .\"",
+    "dev": "node scripts/dev.js",
     "build": "next build",
     "start": "next start",
     "lint": "eslint src main.js preload.js git.js discard.js safe-fs.js terminal.js terminal-window.js terminal-window navigation.js scripts",
