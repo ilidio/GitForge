@@ -11,7 +11,8 @@
     <SelfContained>true</SelfContained>
     <!-- MVC controllers and reflection-based JSON are not trim-safe. -->
     <PublishTrimmed>false</PublishTrimmed>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <!-- Compression made the published binary crash at random (AccessViolationException) on macOS arm64. -->
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
   </PropertyGroup>
 
   <ItemGroup>

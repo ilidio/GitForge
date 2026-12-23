@@ -32,21 +32,41 @@ dotnet publish gitforge-server/GitForge.Server.csproj \
 git init -q "$WORK/repo"
 git -C "$WORK/repo" -c user.name=smoke -c user.email=smoke@localhost commit -q --allow-empty -m init
 
-# exec keeps $! pointing at the server itself.
-(cd "$WORK/publish" && exec env -u GITFORGE_TOKEN ASPNETCORE_ENVIRONMENT=Production ./GitForge.Server --urls "$URL") >"$WORK/server.log" 2>&1 &
-SERVER_PID=$!
+# The server is started several times and hit with concurrent first requests:
+# a broken publish can crash only some of the time.
+for attempt in $(seq 1 8); do
+    # exec keeps $! pointing at the server itself.
+    (cd "$WORK/publish" && exec env -u GITFORGE_TOKEN ASPNETCORE_ENVIRONMENT=Production ./GitForge.Server --urls "$URL") >"$WORK/server.log" 2>&1 &
+    SERVER_PID=$!
 
-STATUS=000
-for _ in $(seq 1 60); do
-    STATUS=$(curl -s -o "$WORK/body" -w '%{http_code}' --get --data-urlencode "repoPath=$WORK/repo" "$URL/api/repository/status" || true)
-    [[ "$STATUS" != 000 ]] && break
-    kill -0 "$SERVER_PID" 2>/dev/null || break
+    for _ in $(seq 1 60); do
+        curl -s -o /dev/null "$URL" && break
+        kill -0 "$SERVER_PID" 2>/dev/null || break
+        sleep 0.5
+    done
+
+    PIDS=()
+    for request in 1 2 3; do
+        curl -s -o "$WORK/body$request" -w '%{http_code}' --get --data-urlencode "repoPath=$WORK/repo" \
+            "$URL/api/repository/status" >"$WORK/status$request" &
+        PIDS+=($!)
+    done
+    curl -s -o /dev/null "$URL/api/ssh/keys" &
+    PIDS+=($!)
+    wait "${PIDS[@]}" || true
     sleep 0.5
-done
 
-if [[ "$STATUS" != 200 ]] || ! grep -q '"branchName"' "$WORK/body"; then
-    echo "Sidecar smoke test failed (HTTP $STATUS)" >&2
-    head -30 "$WORK/server.log" >&2
-    exit 1
-fi
+    for request in 1 2 3; do
+        if [[ "$(cat "$WORK/status$request")" != 200 ]] || ! grep -q '"branchName"' "$WORK/body$request" \
+            || ! kill -0 "$SERVER_PID" 2>/dev/null; then
+            echo "Sidecar smoke test failed on start $attempt (HTTP $(cat "$WORK/status$request"))" >&2
+            head -30 "$WORK/server.log" >&2
+            exit 1
+        fi
+    done
+
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+    SERVER_PID=""
+done
 echo "Sidecar smoke test passed ($RID)"
