@@ -11,7 +11,7 @@ namespace GitForge.Server.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public class RepositoryController : ControllerBase
+public partial class RepositoryController : ControllerBase
 {
     // ------------------------------------------------------------------
     // Helpers
@@ -49,24 +49,8 @@ public class RepositoryController : ControllerBase
 
     private static (int ExitCode, string StdOut, string StdErr) RunGit(string repoPath, params string[] arguments)
     {
-        var psi = new System.Diagnostics.ProcessStartInfo
-        {
-            FileName = "git",
-            WorkingDirectory = repoPath,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            StandardOutputEncoding = System.Text.Encoding.UTF8,
-            StandardErrorEncoding = System.Text.Encoding.UTF8
-        };
-        foreach (var arg in arguments) psi.ArgumentList.Add(arg);
-
-        using var process = System.Diagnostics.Process.Start(psi)
-            ?? throw new InvalidOperationException("Failed to start git process");
-        var stdout = process.StandardOutput.ReadToEnd();
-        var stderr = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        return (process.ExitCode, stdout, stderr);
+        var result = GitCli.Run(repoPath, arguments);
+        return (result.ExitCode, result.StdOut, result.StdErr);
     }
 
     private const string OutsideRepositoryMessage = "Path is outside the repository.";
@@ -105,7 +89,9 @@ public class RepositoryController : ControllerBase
         foreach (var segment in fullPath[current.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
         {
             current = Path.Combine(current, segment);
-            var target = new FileInfo(current).ResolveLinkTarget(returnFinalTarget: true);
+            // LinkTarget is null for paths that do not exist (e.g. a deleted file).
+            var info = new FileInfo(current);
+            var target = info.LinkTarget == null ? null : info.ResolveLinkTarget(returnFinalTarget: true);
             if (target != null) current = ResolveLinks(Path.GetFullPath(target.FullName), depth + 1);
         }
         return current;
@@ -203,6 +189,10 @@ public class RepositoryController : ControllerBase
     }
 
     private IActionResult ApplyHunk(HunkActionRequest request, bool fromStagedDiff, params string[] applyFlags)
+        => ApplyPatch(request, fromStagedDiff, (header, hunk) => header + "\n" + hunk + "\n", applyFlags);
+
+    private IActionResult ApplyPatch(
+        HunkActionRequest request, bool fromStagedDiff, Func<string, string, string?> buildPatch, params string[] applyFlags)
     {
         var (repoPath, filePath, hunkIndex, hunkId) = request;
         try
@@ -211,6 +201,9 @@ public class RepositoryController : ControllerBase
             using (var repo = new Repository(repoPath))
             {
                 if (ResolveInWorkingDirectory(repo, filePath) == null) return BadRequest(OutsideRepositoryMessage);
+
+                if (GitLfs.IsTracked(repo, filePath))
+                    return BadRequest("Hunk operations are not supported for Git LFS files. Stage or discard the whole file instead.");
 
                 var entry = GetPatchEntry(repo, filePath, fromStagedDiff);
                 if (entry == null) return NotFound("No changes found for the specified file.");
@@ -225,7 +218,9 @@ public class RepositoryController : ControllerBase
                     return StatusCode(409, "The file changed since the diff was loaded. Refresh and try again.");
                 if (hunkIndex < 0 || hunkIndex >= hunks.Count) return NotFound("Hunk index out of range.");
 
-                subPatch = headerBlock + "\n" + hunks[hunkIndex].RawText + "\n";
+                var patch = buildPatch(headerBlock, hunks[hunkIndex].RawText);
+                if (patch == null) return BadRequest("The selection contains no changed lines.");
+                subPatch = patch;
             }
 
             var tmpFile = Path.Combine(Path.GetTempPath(), $"gitforge-hunk-{Guid.NewGuid():N}.patch");
@@ -282,6 +277,9 @@ public class RepositoryController : ControllerBase
         try
         {
             using var repo = new Repository(repoPath);
+            if (GitLfs.IsUsed(repo))
+                return Ok(new GitRepoStatus(repo.Head.FriendlyName, CliStatus(repoPath)));
+
             var status = repo.RetrieveStatus();
 
             var files = status
@@ -309,6 +307,11 @@ public class RepositoryController : ControllerBase
         try
         {
             using var repo = new Repository(repoPath);
+            if (GitLfs.IsUsed(repo))
+            {
+                var (exitCode, _, stderr) = RunGit(repoPath, "--literal-pathspecs", "add", "-A", "--", filePath);
+                return exitCode == 0 ? Ok() : StatusCode(500, stderr);
+            }
             Commands.Stage(repo, filePath);
             return Ok();
         }
@@ -324,6 +327,11 @@ public class RepositoryController : ControllerBase
         try
         {
             using var repo = new Repository(repoPath);
+            if (GitLfs.IsUsed(repo))
+            {
+                var (exitCode, _, stderr) = RunGit(repoPath, "--literal-pathspecs", "reset", "-q", "--", filePath);
+                return exitCode == 0 ? Ok() : StatusCode(500, stderr);
+            }
             Commands.Unstage(repo, filePath);
             return Ok();
         }
@@ -345,6 +353,8 @@ public class RepositoryController : ControllerBase
         {
             using var repo = new Repository(repoPath);
             if (ResolveInWorkingDirectory(repo, filePath) == null) return BadRequest(OutsideRepositoryMessage);
+
+            if (GitLfs.IsTracked(repo, filePath)) return Ok(new GitFileHunks(filePath, true, new List<GitDiffHunk>()));
 
             var entry = GetPatchEntry(repo, filePath, staged);
             if (entry == null) return Ok(new GitFileHunks(filePath, false, new List<GitDiffHunk>()));
@@ -385,6 +395,17 @@ public class RepositoryController : ControllerBase
         try
         {
             using var repo = new Repository(request.RepoPath);
+            var sign = request.Sign ?? SigningEnabled(repo);
+            if (sign || GitLfs.IsUsed(repo))
+            {
+                // git itself keeps the original author when amending or finishing a cherry-pick.
+                var arguments = new List<string> { "commit", "--cleanup=whitespace", "-F", "-", sign ? "-S" : "--no-gpg-sign" };
+                if (request.Amend) arguments.Add("--amend");
+                var result = GitCli.Run(request.RepoPath, arguments,
+                    GitCli.Identity(request.AuthorName, request.AuthorEmail), request.Message);
+                return result.Ok ? Ok() : StatusCode(500, result.Message);
+            }
+
             var signature = new Signature(request.AuthorName, request.AuthorEmail, DateTimeOffset.Now);
             var author = signature;
             if (request.Amend)
@@ -516,8 +537,9 @@ public class RepositoryController : ControllerBase
         {
             using var repo = new Repository(request.RepoPath);
 
-            if (repo.RetrieveStatus(new StatusOptions()).IsDirty)
+            if (IsDirty(repo))
                 return BadRequest("Working tree must be clean before rebasing.");
+            var sign = SigningEnabled(repo);
 
             var baseCommit = repo.Branches[request.Base]?.Tip ?? repo.Lookup<Commit>(request.Base);
             if (baseCommit == null) return NotFound("Base branch or commit not found.");
@@ -587,6 +609,15 @@ public class RepositoryController : ControllerBase
                                 break;
                             }
                         }
+
+                        // LibGit2Sharp cannot sign: re-commit the step with git, keeping author and message.
+                        if (sign && repo.Head.Tip.Sha != baseCommit.Sha)
+                        {
+                            var signed = GitCli.Run(request.RepoPath,
+                                ["commit", "--amend", "--no-edit", "--allow-empty", "--cleanup=verbatim", "--no-verify", "-S"],
+                                GitCli.Identity(name, email, author: false));
+                            if (!signed.Ok) throw new InvalidOperationException($"Signing failed: {signed.Message}");
+                        }
                     }
                     catch (EmptyCommitException)
                     {
@@ -609,6 +640,9 @@ public class RepositoryController : ControllerBase
                 repo.Reset(ResetMode.Hard, originalTip);
                 throw;
             }
+
+            // The steps above wrote LFS pointers into the working tree; restore the contents.
+            if (GitLfs.IsUsed(repo)) RunGit(request.RepoPath, "lfs", "checkout");
 
             return Ok(new { Status = "Complete", NewTip = repo.Head.Tip.Sha });
         }
@@ -788,7 +822,7 @@ public class RepositoryController : ControllerBase
                 {
                     if (local.TrackedBranch?.CanonicalName != branch.CanonicalName)
                         return StatusCode(409, $"A local branch '{localName}' already exists and does not track {branch.FriendlyName}.");
-                    Commands.Checkout(repo, local);
+                    CheckoutCommitish(repo, local, null);
                 }
                 else
                 {
@@ -796,7 +830,7 @@ public class RepositoryController : ControllerBase
                     local = repo.Branches.Update(local, b => b.TrackedBranch = branch.CanonicalName);
                     try
                     {
-                        Commands.Checkout(repo, local);
+                        CheckoutCommitish(repo, local, null);
                     }
                     catch
                     {
@@ -807,7 +841,7 @@ public class RepositoryController : ControllerBase
             }
             else if (branch != null)
             {
-                Commands.Checkout(repo, branch);
+                CheckoutCommitish(repo, branch, null);
             }
             else
             {
@@ -815,7 +849,7 @@ public class RepositoryController : ControllerBase
                 var commit = repo.Lookup<Commit>(branchOrCommit);
                 if (commit != null)
                 {
-                    Commands.Checkout(repo, commit);
+                    CheckoutCommitish(repo, null, commit);
                 }
                 else
                 {
@@ -842,6 +876,13 @@ public class RepositoryController : ControllerBase
             using var repo = new Repository(request.RepoPath);
             var remote = CurrentRemote(repo);
             if (remote == null) return NotFound("No remote found for the current branch.");
+
+            if (UsesCliTransport(repo, remote, request.Token))
+            {
+                var result = GitCli.Run(request.RepoPath, ["fetch", remote.Name],
+                    TransportEnvironment(repo, remote, request.Username, request.Token, request.TokenHost));
+                return result.Ok ? Ok() : StatusCode(500, result.Message);
+            }
 
             var options = new FetchOptions();
             var creds = MakeCredentialsHandler(request.Username, request.Token, request.TokenHost);
@@ -877,14 +918,48 @@ public class RepositoryController : ControllerBase
             var creds = MakeCredentialsHandler(request.Username, request.Token, request.TokenHost);
             if (creds != null) fetchOptions.CredentialsProvider = creds;
 
-            var refSpecs = remote.FetchRefSpecs.Select(x => x.Specification);
-            Commands.Fetch(repo, remote.Name, refSpecs, fetchOptions, "Fetched by GitForge");
+            if (UsesCliTransport(repo, remote, request.Token))
+            {
+                var fetched = GitCli.Run(request.RepoPath, ["fetch", remote.Name],
+                    TransportEnvironment(repo, remote, request.Username, request.Token, request.TokenHost));
+                if (!fetched.Ok) return StatusCode(500, fetched.Message);
+            }
+            else
+            {
+                var refSpecs = remote.FetchRefSpecs.Select(x => x.Specification);
+                Commands.Fetch(repo, remote.Name, refSpecs, fetchOptions, "Fetched by GitForge");
+            }
 
             var currentBranch = repo.Head;
             var trackedBranch = currentBranch.TrackedBranch;
             if (trackedBranch == null) return BadRequest("Current branch is not tracking a remote branch");
 
             var strategy = (request.Strategy ?? "merge").ToLowerInvariant();
+
+            if (UsesCliForMerges(repo))
+            {
+                var upstream = trackedBranch.CanonicalName;
+                var environment = GitCli.Identity(request.AuthorName, request.AuthorEmail, author: strategy != "rebase");
+                if (strategy == "rebase")
+                {
+                    if (IsDirty(repo)) return BadRequest("Working tree must be clean to pull with rebase.");
+                    var rebased = GitCli.Run(request.RepoPath, ["rebase", upstream], environment);
+                    if (rebased.Ok) return Ok(new { Status = "Rebased" });
+                    var conflicted = GitCli.Run(request.RepoPath, ["rebase", "--abort"]).Ok;
+                    return conflicted
+                        ? StatusCode(409, "Pull (rebase) resulted in conflicts. The rebase was aborted.")
+                        : StatusCode(500, rebased.Message);
+                }
+                if (strategy == "ff-only")
+                {
+                    var forwarded = GitCli.Run(request.RepoPath, ["merge", "--ff-only", upstream], environment);
+                    return forwarded.Ok
+                        ? Ok(new { Status = "FastForward" })
+                        : StatusCode(409, "Pull could not fast-forward; local branch has diverged.");
+                }
+                return RunMergeCommand(request.RepoPath, ["merge", "--no-edit", upstream], environment,
+                    "Pull resulted in conflicts.", "Merged");
+            }
 
             if (strategy == "rebase")
             {
@@ -948,6 +1023,9 @@ public class RepositoryController : ControllerBase
 
             var head = repo.Head;
 
+            if (UsesCliTransport(repo, remote, request.Token))
+                return PushWithCli(repo, remote, request);
+
             if (request.SetUpstream && head.TrackedBranch == null)
             {
                 repo.Branches.Update(head,
@@ -1006,6 +1084,35 @@ public class RepositoryController : ControllerBase
         }
     }
 
+    private IActionResult PushWithCli(Repository repo, Remote remote, PushRequest request)
+    {
+        var head = repo.Head;
+        var upstream = head.TrackedBranch == null ? null : head.UpstreamBranchCanonicalName;
+        if (upstream == null && !request.SetUpstream)
+            return BadRequest("Current branch has no upstream. Push with setUpstream.");
+
+        var environment = TransportEnvironment(repo, remote, request.Username, request.Token, request.TokenHost);
+        var arguments = new List<string> { "push", "--porcelain" };
+        if (request.SetUpstream && upstream == null) arguments.Add("--set-upstream");
+        if (request.ForceWithLease)
+        {
+            if (head.TrackedBranch == null) return BadRequest("No upstream configured; cannot perform a lease check.");
+            arguments.Add($"--force-with-lease={upstream}:{head.TrackedBranch.Tip.Sha}");
+        }
+        arguments.Add(remote.Name);
+        arguments.Add($"{head.CanonicalName}:{upstream ?? head.CanonicalName}");
+
+        var result = GitCli.Run(request.RepoPath, arguments, environment);
+        if (result.Ok && request.PushTags)
+            result = GitCli.Run(request.RepoPath, ["push", "--porcelain", "--tags", remote.Name], environment);
+        if (result.Ok) return Ok();
+
+        // Porcelain output flags refused refs with "!".
+        return result.StdOut.Split('\n').Any(line => line.StartsWith('!'))
+            ? StatusCode(409, $"Push rejected by the remote. {result.StdOut.Trim()} {result.StdErr.Trim()}")
+            : StatusCode(500, result.Message);
+    }
+
     // ------------------------------------------------------------------
     // Merging & cherry-picking
     // ------------------------------------------------------------------
@@ -1030,6 +1137,11 @@ public class RepositoryController : ControllerBase
             }
 
             if (commitToMerge == null) return NotFound("Target to merge not found");
+
+            if (UsesCliForMerges(repo))
+                return RunMergeCommand(request.RepoPath, ["merge", "--no-edit", branch?.FriendlyName ?? commitToMerge.Sha],
+                    GitCli.Identity(request.AuthorName, request.AuthorEmail),
+                    "Merge resulted in conflicts. Please resolve them manually.", "Merged");
 
             var result = repo.Merge(commitToMerge, signature, new MergeOptions());
 
@@ -1056,6 +1168,11 @@ public class RepositoryController : ControllerBase
 
             var commit = repo.Lookup<Commit>(request.CommitSha);
             if (commit == null) return NotFound("Commit not found");
+
+            if (UsesCliForMerges(repo))
+                return RunMergeCommand(request.RepoPath, ["cherry-pick", commit.Sha],
+                    GitCli.Identity(request.AuthorName, request.AuthorEmail, author: false),
+                    "Cherry-pick resulted in conflicts.", "CherryPicked");
 
             var result = repo.CherryPick(commit, signature, new CherryPickOptions());
 
@@ -1217,7 +1334,9 @@ public class RepositoryController : ControllerBase
             if (fullPath == null) return BadRequest(OutsideRepositoryMessage);
 
             var blob = repo.Head.Tip[filePath]?.Target as Blob;
-            var originalContent = blob?.GetContentText() ?? "";
+            var originalContent = blob == null ? ""
+                : GitLfs.IsTracked(repo, filePath) ? RunGit(repoPath, "cat-file", "--filters", $"HEAD:{filePath}").StdOut
+                : blob.GetContentText();
 
             var modifiedContent = System.IO.File.Exists(fullPath) ? System.IO.File.ReadAllText(fullPath) : "";
 
@@ -1259,6 +1378,13 @@ public class RepositoryController : ControllerBase
         try
         {
             using var repo = new Repository(request.RepoPath);
+            if (GitLfs.IsUsed(repo))
+            {
+                var arguments = new List<string> { "stash", "push" };
+                if (!string.IsNullOrEmpty(request.Message)) arguments.AddRange(["-m", request.Message]);
+                var result = GitCli.Run(request.RepoPath, arguments, GitCli.Identity("GitForge", "git@forge.com"));
+                return result.Ok ? Ok() : StatusCode(500, result.Message);
+            }
             var signature = new Signature("GitForge", "git@forge.com", DateTimeOffset.Now);
             repo.Stashes.Add(signature, request.Message);
             return Ok();
@@ -1276,6 +1402,12 @@ public class RepositoryController : ControllerBase
         {
             using var repo = new Repository(repoPath);
             if (index < 0 || index >= repo.Stashes.Count()) return NotFound("Stash index out of range");
+
+            if (GitLfs.IsUsed(repo))
+            {
+                var result = GitCli.Run(repoPath, ["stash", "pop", $"stash@{{{index}}}"]);
+                return result.Ok ? Ok() : StatusCode(409, $"Stash could not be applied cleanly; it was kept. {result.Message}");
+            }
 
             // Apply, then drop only on a clean result, so a conflict never costs the stash.
             var status = repo.Stashes.Apply(index, new StashApplyOptions());

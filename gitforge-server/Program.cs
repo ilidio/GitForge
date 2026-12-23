@@ -12,6 +12,7 @@ builder.Services.AddControllers().AddJsonOptions(options => {
 #pragma warning restore IL2026
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
+builder.Services.AddHttpClient("github", client => client.Timeout = TimeSpan.FromSeconds(30));
 
 // Only the renderer may call this API: Next.js in dev, electron-serve when packaged.
 string[] allowedOrigins = ["http://localhost:3000", "app://-"];

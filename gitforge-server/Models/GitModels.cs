@@ -8,7 +8,7 @@ public record GitRepoStatus(string BranchName, List<GitFileStatus> Files);
 
 public record GitFileDiff(string Path, string OriginalContent, string ModifiedContent);
 
-public record CommitRequest(string RepoPath, string Message, string AuthorName, string AuthorEmail, bool Amend = false);
+public record CommitRequest(string RepoPath, string Message, string AuthorName, string AuthorEmail, bool Amend = false, bool? Sign = null);
 
 public record GitStashItem(int Index, string Message, DateTimeOffset Timestamp);
 
@@ -54,3 +54,35 @@ public record HunkActionRequest(string RepoPath, string FilePath, int HunkIndex,
 
 /// <summary>State is one of: none, merge, cherry-pick, revert, rebase.</summary>
 public record OperationState(string State, List<string> Conflicts);
+
+public record LineActionRequest(string RepoPath, string FilePath, int HunkIndex, string HunkId, List<int> Lines);
+
+/// <summary>Signature is git's %G? code (N = unsigned, E = signed but not verifiable).</summary>
+public record GitLogEntry(string Id, string Author, string Message, DateTimeOffset Timestamp, List<string> Parents, string Signature);
+
+public record GitLogPage(List<GitLogEntry> Commits, bool HasMore);
+
+// --- Git Flow, LFS, SSH and GitHub sign-in ---
+
+public record GitFlowFinishRequest(string RepoPath, string Type, string Name, string? TagMessage, bool KeepBranch, string? AuthorName, string? AuthorEmail);
+
+public record LfsStatus(bool Installed, bool Used, List<string> Patterns, List<LfsFile> Files);
+
+public record LfsFile(string Path, bool Downloaded);
+
+public record LfsTrackRequest(string RepoPath, string Pattern);
+
+public record SshKey(string Name, string Path, string PublicKey);
+
+public record SshKeyRequest(string Name, string? Comment, string? Passphrase);
+
+public record DeviceStartRequest(string? ClientId);
+
+public record DeviceStartResponse(string FlowId, string UserCode, string VerificationUri, int ExpiresIn, int Interval);
+
+public record DevicePollRequest(string FlowId);
+
+/// <summary>Status is one of: pending, authorized, denied, expired.</summary>
+public record DevicePollResponse(string Status, int Interval, string? Username);
+
+public record GitHubAuthStatus(bool Configured, bool LoggedIn, string? Username);
