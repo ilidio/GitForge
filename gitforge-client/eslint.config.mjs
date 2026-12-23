@@ -6,7 +6,7 @@ const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
   {
-    files: ["main.js", "git.js"],
+    files: ["main.js", "preload.js", "git.js", "discard.js", "safe-fs.js", "terminal.js", "navigation.js"],
     rules: {
       "@typescript-eslint/no-require-imports": "off",
     },

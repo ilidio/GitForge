@@ -30,7 +30,8 @@ export default function FileHistoryDialog({ open, onOpenChange, repoPath, filePa
         getFileHistory(repoPath, filePath)
             .then(output => {
                 const parsed = output.split('\n').filter((l: string) => l).map((line: string) => {
-                    const [id, author, date, message] = line.split('|');
+                    const [id, author, date, ...subject] = line.split('|');
+                    const message = subject.join('|');
                     return { id, author, date, message };
                 });
                 setCommits(parsed);

@@ -9,20 +9,11 @@ type IpcRenderer = {
     removeAllListeners: (channel: string) => void;
 };
 
-type ElectronWindow = Window & {
-    require?: (module: string) => { ipcRenderer: IpcRenderer };
-};
+// Exposed by preload.js; absent outside Electron.
+type BridgeWindow = Window & { gitforge?: IpcRenderer };
 
-let ipcRenderer: IpcRenderer | null = null;
-
-if (typeof window !== 'undefined' && (window as ElectronWindow).require) {
-    try {
-        const electron = (window as ElectronWindow).require!('electron');
-        ipcRenderer = electron.ipcRenderer;
-    } catch (e) {
-        console.error("Could not load electron ipcRenderer", e);
-    }
-}
+const ipcRenderer: IpcRenderer | null =
+    typeof window !== 'undefined' ? (window as BridgeWindow).gitforge ?? null : null;
 
 export async function getCommitChangesElectron(repoPath: string, sha: string): Promise<string> {
     if (!ipcRenderer) throw new Error("Not in Electron environment");
@@ -39,7 +30,7 @@ export async function getLog(repoPath: string, count = 50) {
     const output = await ipcRenderer.invoke<string>('git:log', { repoPath, count });
     // Parse the output here to match the expected format
     return output.split('\n').filter(Boolean).map((line: string) => {
-        const [id, author, timestamp, message, signature] = line.split('|');
+        const [id, author, timestamp, message, signature] = line.split('\x1f');
         return { id, author, timestamp, message, signature };
     });
 }
@@ -115,7 +106,10 @@ export function spawnTerminal(repoPath: string, cols: number, rows: number, onDa
     return {
         write: (data: string) => ipcRenderer!.send('terminal:input', data),
         resize: (cols: number, rows: number) => ipcRenderer!.send('terminal:resize', { cols, rows }),
-        dispose: () => ipcRenderer!.removeAllListeners('terminal:data')
+        dispose: () => {
+            ipcRenderer!.removeAllListeners('terminal:data');
+            ipcRenderer!.send('terminal:kill');
+        }
     };
 }
 
@@ -359,17 +353,14 @@ export async function getRepoStatus(repoPath: string) {
 
     const head = branches.find((b: { isCurrentRepositoryHead: boolean; name: string }) => b.isCurrentRepositoryHead)?.name || "Detached HEAD";
 
-    // Parse output
-    // XY PATH
-    // ?? untracked
-    const files = output.split('\n').filter(Boolean).map((line: string) => {
-        const statusChar = line.substring(0, 2);
-        let path = line.substring(3);
-        
-        // Unquote if git quoted the path
-        if (path.startsWith('"') && path.endsWith('"')) {
-            path = path.substring(1, path.length - 1).replace(/\\"/g, '"');
-        }
+    // Parse output of `status --porcelain=v1 -z`: "XY PATH" entries separated by
+    // NUL; renames and copies are followed by one more entry with the old path.
+    const entries = output.split('\0').filter(Boolean);
+    const files = [];
+    for (let i = 0; i < entries.length; i++) {
+        const statusChar = entries[i].substring(0, 2);
+        const path = entries[i].substring(3);
+        const oldPath = /[RC]/.test(statusChar) ? entries[++i] : undefined;
 
         let fullStatus = "";
         
@@ -389,8 +380,8 @@ export async function getRepoStatus(repoPath: string) {
         
         if (!fullStatus) fullStatus = "Modified"; // Fallback
 
-        return { path, status: fullStatus, rawStatus: statusChar };
-    });
+        files.push({ path, status: fullStatus, rawStatus: statusChar, ...(oldPath ? { oldPath } : {}) });
+    }
     return { head, files };
 }
 

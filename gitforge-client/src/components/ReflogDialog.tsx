@@ -36,7 +36,7 @@ export default function ReflogDialog({ open, onOpenChange, repoPath, onActionCom
                 return {
                     id: parts[0],
                     ref: parts[1],
-                    message: parts[2]
+                    message: parts.slice(2).join('|')
                 };
             });
             setEntries(parsed);

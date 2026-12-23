@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { grepHistory } from '@/lib/electron';
+import QueryLibrary from '@/components/QueryLibrary';
 import { Search, Loader2, Calendar, User, Hash } from 'lucide-react';
 
 interface GrepSearchDialogProps {
@@ -20,13 +21,14 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
     const [results, setResults] = useState<{ id: string; author: string; date: string; message: string }[]>([]);
     const [loading, setLoading] = useState(false);
 
-    const handleSearch = async () => {
-        if (!pattern || !repoPath) return;
+    const handleSearch = async (query = pattern) => {
+        if (!query || !repoPath) return;
         setLoading(true);
         try {
-            const output = await grepHistory(repoPath, pattern);
+            const output = await grepHistory(repoPath, query);
             const parsed = output.split('\n').filter((l: string) => l).map((line: string) => {
-                const [id, author, date, message] = line.split('|');
+                const [id, author, date, ...subject] = line.split('|');
+                const message = subject.join('|');
                 return { id, author, date, message };
             });
             setResults(parsed);
@@ -39,7 +41,7 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="max-w-3xl h-[600px] flex flex-col">
+            <DialogContent className="max-w-4xl sm:max-w-4xl h-[600px] flex flex-col">
                 <DialogHeader>
                     <DialogTitle>Deep History Search (Grep)</DialogTitle>
                     <DialogDescription>
@@ -58,11 +60,15 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
                             onKeyDown={e => e.key === 'Enter' && handleSearch()}
                         />
                     </div>
-                    <Button onClick={handleSearch} disabled={loading || !pattern}>
+                    <Button onClick={() => handleSearch()} disabled={loading || !pattern}>
                         {loading ? <Loader2 className="animate-spin h-4 w-4" /> : 'Search'}
                     </Button>
                 </div>
 
+                <div className="flex-1 flex gap-3 min-h-0">
+                <div className="w-56 flex-shrink-0 border rounded-md overflow-hidden">
+                    <QueryLibrary repoPath={repoPath} onRunQuery={(q) => { setPattern(q.pattern); handleSearch(q.pattern); }} />
+                </div>
                 <ScrollArea className="flex-1 border rounded-md bg-muted/20">
                     <div className="p-2 space-y-2">
                         {results.length === 0 && !loading && (
@@ -96,6 +102,7 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
                         ))}
                     </div>
                 </ScrollArea>
+                </div>
             </DialogContent>
         </Dialog>
     );

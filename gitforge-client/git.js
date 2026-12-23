@@ -8,7 +8,7 @@ const MAX_BUFFER = 1024 * 1024 * 10;
 
 function runGit(args, repoPath, options = { trim: true }) {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd: path.normalize(repoPath), maxBuffer: MAX_BUFFER }, (error, stdout, stderr) => {
+    execFile('git', ['-c', 'core.quotePath=false', ...args], { cwd: path.normalize(repoPath), maxBuffer: MAX_BUFFER }, (error, stdout, stderr) => {
       if (error) {
         reject(new Error(stderr ? stderr.trim() : error.message));
       } else {

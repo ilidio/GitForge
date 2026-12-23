@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { getBridge } from '@/lib/bridge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -40,10 +41,9 @@ export default function CloneDialog({ open, onOpenChange, onCloneComplete }: Clo
     };
 
     const handleBrowseDestination = async () => {
-        // Use window.require to bypass the bundler and access Electron at runtime
-        if (typeof window !== 'undefined' && (window as { require?: NodeRequire }).require) {
-            const { ipcRenderer } = (window as { require: NodeRequire }).require('electron');
-            const result = await ipcRenderer.invoke('dialog:openDirectory');
+        const bridge = getBridge();
+        if (bridge) {
+            const result = await bridge.invoke<{ canceled: boolean; filePaths: string[] }>('dialog:openDirectory');
             if (result && !result.canceled && result.filePaths.length > 0) {
                 // The user selects the PARENT directory usually, but here we want the full path?
                 // Or we can let them select a folder and we append the repo name.

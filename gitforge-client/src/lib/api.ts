@@ -5,6 +5,14 @@ const API_BASE_URL = 'http://localhost:5030/api';
 export interface GitAuth {
     username?: string;
     token?: string;
+    /** Host the credentials may be sent to; the server defaults to github.com. */
+    tokenHost?: string;
+}
+
+export class ApiError extends Error {
+    constructor(message: string, readonly status: number) {
+        super(message);
+    }
 }
 
 async function post(path: string, body?: unknown): Promise<Response> {
@@ -17,7 +25,7 @@ async function post(path: string, body?: unknown): Promise<Response> {
     });
     if (!response.ok) {
         const text = await response.text();
-        throw new Error(text || `Request failed: ${path}`);
+        throw new ApiError(text || `Request failed: ${path}`, response.status);
     }
     return response;
 }
@@ -41,7 +49,7 @@ export async function deleteBranch(repoPath: string, branchName: string) {
 // ------------------------------------------------------------------
 
 export async function fetchRepo(repoPath: string, auth?: GitAuth) {
-    await post('remote/fetch', { repoPath, username: auth?.username, token: auth?.token });
+    await post('remote/fetch', { repoPath, username: auth?.username, token: auth?.token, tokenHost: auth?.tokenHost });
 }
 
 export type PullStrategy = 'merge' | 'rebase' | 'ff-only';
@@ -61,6 +69,7 @@ export async function pullRepo(repoPath: string, options?: PullOptions) {
         strategy: options?.strategy ?? 'merge',
         username: options?.auth?.username,
         token: options?.auth?.token,
+        tokenHost: options?.auth?.tokenHost,
     });
 }
 
@@ -79,6 +88,7 @@ export async function pushRepo(repoPath: string, options?: PushOptions) {
         setUpstream: options?.setUpstream ?? false,
         username: options?.auth?.username,
         token: options?.auth?.token,
+        tokenHost: options?.auth?.tokenHost,
     });
 }
 
@@ -135,6 +145,8 @@ export interface GitDiffLine {
 
 export interface GitDiffHunk {
     index: number;
+    /** Identifies the hunk content, so a stale view cannot act on another hunk. */
+    id: string;
     header: string;
     lines: GitDiffLine[];
 }
@@ -152,16 +164,16 @@ export async function getHunks(repoPath: string, filePath: string, staged = fals
     return response.json();
 }
 
-export async function stageHunk(repoPath: string, filePath: string, hunkIndex: number) {
-    await post('hunk/stage', { repoPath, filePath, hunkIndex });
+export async function stageHunk(repoPath: string, filePath: string, hunk: Pick<GitDiffHunk, 'index' | 'id'>) {
+    await post('hunk/stage', { repoPath, filePath, hunkIndex: hunk.index, hunkId: hunk.id });
 }
 
-export async function unstageHunk(repoPath: string, filePath: string, hunkIndex: number) {
-    await post('hunk/unstage', { repoPath, filePath, hunkIndex });
+export async function unstageHunk(repoPath: string, filePath: string, hunk: Pick<GitDiffHunk, 'index' | 'id'>) {
+    await post('hunk/unstage', { repoPath, filePath, hunkIndex: hunk.index, hunkId: hunk.id });
 }
 
-export async function discardHunk(repoPath: string, filePath: string, hunkIndex: number) {
-    await post('hunk/discard', { repoPath, filePath, hunkIndex });
+export async function discardHunk(repoPath: string, filePath: string, hunk: Pick<GitDiffHunk, 'index' | 'id'>) {
+    await post('hunk/discard', { repoPath, filePath, hunkIndex: hunk.index, hunkId: hunk.id });
 }
 
 // ------------------------------------------------------------------
@@ -261,4 +273,23 @@ export async function continueRebase(repoPath: string, base: string, instruction
 
 export async function abortRebase(repoPath: string) {
     await post(`rebase/abort?repoPath=${encodeURIComponent(repoPath)}`);
+}
+
+// ------------------------------------------------------------------
+// Operations in progress (merge, cherry-pick, revert, rebase)
+// ------------------------------------------------------------------
+
+export interface OperationStatus {
+    state: 'none' | 'merge' | 'cherry-pick' | 'revert' | 'rebase';
+    conflicts: string[];
+}
+
+export async function getOperation(repoPath: string): Promise<OperationStatus> {
+    const response = await sidecarFetch(`${API_BASE_URL}/repository/operation?repoPath=${encodeURIComponent(repoPath)}`);
+    if (!response.ok) throw new Error('Failed to get operation status');
+    return response.json();
+}
+
+export async function abortOperation(repoPath: string) {
+    await post(`operation/abort?repoPath=${encodeURIComponent(repoPath)}`);
 }

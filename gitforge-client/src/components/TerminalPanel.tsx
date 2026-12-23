@@ -26,6 +26,7 @@ export default function TerminalPanel({ repoPath, onClose }: TerminalPanelProps)
             fontFamily: 'monospace',
             fontSize: 12,
             cursorBlink: true,
+            convertEol: true, // no PTY to translate newlines
             cols: 80,
             rows: 24
         });

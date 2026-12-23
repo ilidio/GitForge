@@ -4,8 +4,14 @@ const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const { MAX_BUFFER, runGit, operand, remoteUrl, integer, parseLogCommand, countLines } = require('./git');
+const { unstage, discard, discardUnstaged } = require('./discard');
+const { appendToGitignore, writeConflictedFile } = require('./safe-fs');
+const { createTerminals } = require('./terminal');
+const { restrictNavigation } = require('./navigation');
 
 let loadURL;
+
+const WRITABLE_CONFIG = /^(user\.(name|email)|github\.token|color\.ui|core\.excludesfile|gitflow\.(branch|prefix)\.[a-z]+)$/;
 
 (async () => {
     try {
@@ -20,6 +26,11 @@ app.setName('GitForge');
 
 let sidecarProcess = null;
 let mainWindow = null;
+
+const terminals = createTerminals();
+// A second instance would fight the first one for the sidecar port.
+const hasInstanceLock = app.requestSingleInstanceLock();
+if (!hasInstanceLock) app.quit();
 
 // Shared only with the sidecar and our renderer, so other local pages can't use the API.
 const sidecarToken = crypto.randomBytes(32).toString('hex');
@@ -186,12 +197,22 @@ async function createWindow() {
     height: 800,
     icon: path.join(__dirname, 'public', 'logo.png'),
     webPreferences: {
-      nodeIntegration: true,
-      contextIsolation: false,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      preload: path.join(__dirname, 'preload.js'),
     },
     // Only use hiddenInset on macOS for the modern integrated look
     titleBarStyle: isMac ? 'hiddenInset' : 'default',
     frame: true,
+  });
+
+  const window = mainWindow;
+  const contents = window.webContents;
+  restrictNavigation(contents, app.isPackaged ? 'app://-' : 'http://localhost:3000', shell);
+  contents.on('destroyed', () => terminals.kill(contents));
+  window.on('closed', () => {
+    if (mainWindow === window) mainWindow = null;
   });
 
   if (process.platform === 'darwin') {
@@ -209,6 +230,7 @@ async function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (!hasInstanceLock) return;
   createMenu();
   ipcMain.handle('dialog:openDirectory', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog({
@@ -218,6 +240,10 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('sidecar:getToken', () => sidecarToken);
+
+  ipcMain.on('menu:open-repo', (event, repoPath) => {
+    if (typeof repoPath === 'string') event.sender.send('menu:open-repo', repoPath);
+  });
 
   // --- Git IPC Handlers ---
 
@@ -231,7 +257,8 @@ app.whenReady().then(() => {
       return output.split('\n').filter(Boolean).map(line => {
           const parts = line.split('\t');
           if (parts.length < 2) return null;
-          let path = parts[1];
+          // Renames list the old path first
+          let path = parts[parts.length - 1];
           // Unquote if git quoted the path
           if (path.startsWith('"') && path.endsWith('"')) {
               path = path.substring(1, path.length - 1).replace(/\\"/g, '"');
@@ -266,16 +293,16 @@ app.whenReady().then(() => {
 
   ipcMain.handle('git:log', async (_, { repoPath, count = 50 }) => {
       // Added %G? for GPG signature status: G=Good, B=Bad, U=Unknown, X=Expired, Y=ExpiredKey, R=RevokedKey, E=CantCheck, N=None
-      return runGit(['log', '-n', integer(count), '--pretty=format:%H|%an|%ad|%s|%G?', '--date=iso'], repoPath);
+      return runGit(['log', '-n', integer(count), '--pretty=format:%H%x1f%an%x1f%ad%x1f%s%x1f%G?', '--date=iso'], repoPath);
   });
 
   ipcMain.handle('git:getCommitsForDate', async (_, { repoPath, since, until }) => {
-      // git log --since="since" --until="until" --pretty=format:"%H|%an|%ad|%s" --date=iso
-      const output = await runGit(['log', `--since=${since}`, `--until=${until}`, '--pretty=format:%H|%an|%ad|%s', '--date=iso'], repoPath);
+      // git log --since="since" --until="until" --pretty=format:"%H%x1f%an%x1f%ad%x1f%s" --date=iso
+      const output = await runGit(['log', `--since=${since}`, `--until=${until}`, '--pretty=format:%H%x1f%an%x1f%ad%x1f%s', '--date=iso'], repoPath);
       if (!output) return [];
       
       const commits = output.split('\n').filter(Boolean).map((line) => {
-          const [id, author, timestamp, message] = line.split('|');
+          const [id, author, timestamp, message] = line.split('\x1f');
           return { id, author, timestamp, message };
       });
 
@@ -659,35 +686,12 @@ app.whenReady().then(() => {
       return runGit(['ls-files', '-co', '--exclude-standard'], repoPath);
   });
 
-  // Simple terminal shell spawn
-  ipcMain.on('terminal:spawn', (event, { repoPath }) => {
-      const shell = process.platform === 'win32' ? 'powershell.exe' : 'bash';
-      const pty = spawn(shell, [], { 
-          cwd: repoPath,
-          env: process.env
-      });
-
-      pty.stdout.on('data', (data) => {
-          event.reply('terminal:data', data.toString());
-      });
-
-      pty.stderr.on('data', (data) => {
-          event.reply('terminal:data', data.toString());
-      });
-
-      ipcMain.on('terminal:input', (_, data) => {
-          try {
-            pty.stdin.write(data);
-          } catch {}
-      });
-      
-      ipcMain.on('terminal:resize', () => {
-          // simple spawn doesn't support resize strictly like pty, but that's fine for basic use
-      });
-
-      pty.on('exit', () => {
-          event.reply('terminal:exit');
-      });
+  // Simple terminal shell (no PTY)
+  ipcMain.on('terminal:spawn', (event, { repoPath }) => terminals.spawn(event.sender, repoPath));
+  ipcMain.on('terminal:input', (event, data) => terminals.input(event.sender, data));
+  ipcMain.on('terminal:kill', (event) => terminals.kill(event.sender));
+  ipcMain.on('terminal:resize', () => {
+      // needs a real PTY
   });
 
   ipcMain.handle('github:fetchStatus', async (_, { owner, repo, sha, token }) => {
@@ -737,6 +741,8 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('git:setConfig', async (_, { repoPath, key, value }) => {
+      // Many git config keys run commands, so only the ones the UI edits are writable.
+      if (!WRITABLE_CONFIG.test(key)) throw new Error(`Config key not allowed: "${key}"`);
       return runGit(['config', '--', operand(key, 'config key'), value], repoPath);
   });
 
@@ -781,10 +787,10 @@ app.whenReady().then(() => {
       const results = [];
       for (const repoPath of repoPaths) {
           try {
-              const output = await runGit(['log', `-G${pattern}`, '--pretty=format:%H|%an|%ad|%s', '--date=iso'], repoPath);
+              const output = await runGit(['log', `-G${pattern}`, '--pretty=format:%H%x1f%an%x1f%ad%x1f%s', '--date=iso'], repoPath);
               if (output) {
                   const parsed = output.split('\n').map(line => {
-                      const [id, author, date, message] = line.split('|');
+                      const [id, author, date, message] = line.split('\x1f');
                       return { id, author, date, message, repoPath };
                   });
                   results.push(...parsed);
@@ -850,44 +856,27 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('git:stage', async (_, { repoPath, filePath }) => {
-      return runGit(['add', '--', filePath], repoPath);
+      return runGit(['--literal-pathspecs', 'add', '--', filePath], repoPath);
   });
 
   ipcMain.handle('git:unstage', async (_, { repoPath, filePath }) => {
-      // git reset HEAD -- file (unstages)
-      return runGit(['reset', 'HEAD', '--', filePath], repoPath);
+      return unstage(repoPath, filePath);
   });
 
   ipcMain.handle('git:discardPath', async (_, { repoPath, filePath }) => {
-      // Try to checkout HEAD (discards staged and unstaged changes for tracked files)
-      try {
-          await runGit(['checkout', 'HEAD', '--', filePath], repoPath);
-      } catch {
-          // Ignore error (e.g. if file is untracked)
-      }
-      // Try to clean (removes untracked files)
-      try {
-          await runGit(['clean', '-f', '--', filePath], repoPath);
-      } catch {
-          // Ignore error
-      }
+      // Back to HEAD: staged, unstaged and untracked
+      return discard(repoPath, filePath);
   });
 
   ipcMain.handle('git:discardUnstaged', async (_, { repoPath, filePath }) => {
       // Revert workdir to Index (keeps staged changes)
-      try {
-          await runGit(['checkout', '--', filePath], repoPath);
-      } catch {}
-      // Remove untracked
-      try {
-          await runGit(['clean', '-f', '--', filePath], repoPath);
-      } catch {}
+      return discardUnstaged(repoPath, filePath);
   });
 
   ipcMain.handle('git:status', async (_, repoPath) => {
       // Porcelain v1 for easy parsing
       // XY PATH
-      return runGit(['status', '--porcelain=v1'], repoPath, { trim: false });
+      return runGit(['status', '--porcelain=v1', '-z'], repoPath, { trim: false });
   });
 
   ipcMain.handle('git:branches', async (_, repoPath) => {
@@ -970,24 +959,13 @@ app.whenReady().then(() => {
 
   // --- File System IPC Handlers ---
 
+  // Only the two writes the UI needs: ignoring a path and saving a conflict resolution.
   ipcMain.handle('fs:appendFile', async (_, { path: filePath, content }) => {
-      const normalizedPath = path.normalize(filePath);
-      return new Promise((resolve, reject) => {
-          fs.appendFile(normalizedPath, content, (err) => {
-              if (err) reject(err);
-              else resolve();
-          });
-      });
+      return appendToGitignore(filePath, content);
   });
 
   ipcMain.handle('fs:writeFile', async (_, { path: filePath, content }) => {
-      const normalizedPath = path.normalize(filePath);
-      return new Promise((resolve, reject) => {
-          fs.writeFile(normalizedPath, content, (err) => {
-              if (err) reject(err);
-              else resolve();
-          });
-      });
+      return writeConflictedFile(filePath, content);
   });
 
   startSidecar();
@@ -995,16 +973,15 @@ app.whenReady().then(() => {
 });
 
 
+// On macOS the app stays alive without windows, so the sidecar must too.
 app.on('window-all-closed', () => {
-  if (sidecarProcess) {
-    sidecarProcess.kill();
-  }
   if (process.platform !== 'darwin') {
     app.quit();
   }
 });
 
 app.on('before-quit', () => {
+  terminals.killAll();
   if (sidecarProcess) {
     sidecarProcess.kill();
   }
@@ -1012,6 +989,16 @@ app.on('before-quit', () => {
 
 app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) {
+    if (!sidecarProcess) startSidecar();
     createWindow();
   }
+});
+
+app.on('second-instance', () => {
+  if (!mainWindow) {
+    if (app.isReady()) createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.focus();
 });

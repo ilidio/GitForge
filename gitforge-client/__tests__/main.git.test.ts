@@ -32,11 +32,12 @@ beforeAll(async () => {
 
     const electron = {
         app: {
-            setName() {}, on() {}, quit() {}, isPackaged: false, dock: { setIcon() {} },
+            setName() {}, on() {}, quit() {}, isPackaged: false, requestSingleInstanceLock: () => true, dock: { setIcon() {} },
             getPath: () => root, whenReady: () => Promise.resolve(),
         },
         BrowserWindow: class {
-            webContents = { openDevTools() {}, send() {} };
+            webContents = { openDevTools() {}, send() {}, on() {}, setWindowOpenHandler() {} };
+            on() {}
             loadURL = async () => {};
         },
         ipcMain: { handle: (name: string, fn: Handler) => handlers.set(name, fn), on() {} },
@@ -68,6 +69,13 @@ afterAll(() => {
 });
 
 describe('main.js git handlers', () => {
+    it('only writes the config keys the UI edits', async () => {
+        await invoke('git:setConfig', { repoPath: repo, key: 'user.name', value: 'Allowed' });
+        expect(git('config', 'user.name').trim()).toBe('Allowed');
+        await expect(invoke('git:setConfig', { repoPath: repo, key: 'core.fsmonitor', value: 'touch pwned' }))
+            .rejects.toThrow('not allowed');
+    });
+
     it('gives the sidecar the same token the renderer receives', async () => {
         const token = await invoke('sidecar:getToken');
         expect(token).toMatch(/^[0-9a-f]{64}$/);
@@ -124,5 +132,73 @@ describe('main.js git handlers', () => {
         await invoke('git:setConfig', { repoPath: repo, key: 'user.name', value: '-dash name' });
         expect(git('config', 'user.name').trim()).toBe('-dash name');
         await expect(invoke('git:getRepoStats', repo)).resolves.toMatchObject({ hotFiles: '1 a.txt' });
+    });
+});
+
+describe('discard, unstage and file writes', () => {
+    const write = (name: string, content: string) => fs.writeFileSync(path.join(repo, name), content);
+    const exists = (name: string) => fs.existsSync(path.join(repo, name));
+    const status = () => git('status', '--porcelain', '--untracked-files=all', '--', '.', ':!a$*').trim();
+    const reset = () => {
+        git('reset', '-q', '--hard');
+        git('clean', '-qfd');
+    };
+
+    it('removes a staged new file and an untracked directory', async () => {
+        reset();
+        write('new.txt', 'x\n');
+        git('add', 'new.txt');
+        fs.mkdirSync(path.join(repo, 'dir'));
+        write('dir/u.txt', 'x\n');
+
+        await invoke('git:discardPath', { repoPath: repo, filePath: 'new.txt' });
+        await invoke('git:discardUnstaged', { repoPath: repo, filePath: 'dir/' });
+
+        expect([exists('new.txt'), exists('dir'), status()]).toEqual([false, false, '']);
+    });
+
+    it('undoes a staged rename, through unstage or discard', async () => {
+        reset();
+        git('mv', 'a.txt', 'é renamed.txt');
+        await invoke('git:unstage', { repoPath: repo, filePath: 'é renamed.txt' });
+        expect(git('diff', '--cached', '--name-only').trim()).toBe('');
+
+        git('add', '-A');
+        await invoke('git:discardPath', { repoPath: repo, filePath: 'é renamed.txt' });
+        expect([exists('a.txt'), exists('é renamed.txt'), status()]).toEqual([true, false, '']);
+    });
+
+    it('reports failures and refuses to discard everything', async () => {
+        await expect(invoke('git:discardPath', { repoPath: repo, filePath: '.' })).rejects.toThrow();
+        await expect(invoke('git:discardPath', { repoPath: root, filePath: 'a.txt' })).rejects.toThrow();
+    });
+
+    it('only writes .gitignore and conflicted files', async () => {
+        reset();
+        const at = (name: string) => path.join(repo, name);
+        await invoke('fs:appendFile', { path: at('.gitignore'), content: 'x\n' });
+        expect(fs.readFileSync(at('.gitignore'), 'utf8')).toBe('x\n');
+
+        for (const [channel, file] of [
+            ['fs:appendFile', at('.git/config')],
+            ['fs:appendFile', at('a.txt')],
+            ['fs:appendFile', path.join(root, '.gitignore')],
+            ['fs:writeFile', at('a.txt')],
+            ['fs:writeFile', at('.git/hooks/pre-commit')],
+            ['fs:writeFile', path.join(root, 'outside.txt')],
+        ]) {
+            await expect(invoke(channel, { path: file, content: 'bad' }), file).rejects.toThrow();
+        }
+
+        reset();
+        git('checkout', '-qb', 'other');
+        write('a.txt', 'other\n');
+        git('commit', '-qam', 'other');
+        git('checkout', '-q', '-');
+        write('a.txt', 'main\n');
+        git('commit', '-qam', 'main');
+        expect(() => git('merge', 'other')).toThrow();
+        await invoke('fs:writeFile', { path: at('a.txt'), content: 'resolved\n' });
+        expect(fs.readFileSync(at('a.txt'), 'utf8')).toBe('resolved\n');
     });
 });

@@ -1,16 +1,16 @@
 // fetch() for the local .NET sidecar: adds the per-launch token that the
 // Electron main process generated. Outside Electron no header is sent.
 
-type ElectronWindow = Window & {
-    require?: (module: string) => { ipcRenderer: { invoke: (channel: string) => Promise<string> } };
+type BridgeWindow = Window & {
+    gitforge?: { invoke: (channel: string) => Promise<string> };
 };
 
 let tokenPromise: Promise<string | null> | null = null;
 
 function getToken(): Promise<string | null> {
     const load = async () => {
-        const electron = typeof window !== 'undefined' ? (window as ElectronWindow).require : undefined;
-        return electron ? electron('electron').ipcRenderer.invoke('sidecar:getToken') : null;
+        const bridge = typeof window !== 'undefined' ? (window as BridgeWindow).gitforge : undefined;
+        return bridge ? bridge.invoke('sidecar:getToken') : null;
     };
     tokenPromise ??= load().catch(() => {
         tokenPromise = null; // try again on the next request

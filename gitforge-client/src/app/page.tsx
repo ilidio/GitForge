@@ -7,9 +7,12 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
-import { commitChanges, getCommitChanges, getCommitFileDiff, merge, cherryPick, createBranch, fetchRepo, pullRepo, pushRepo, getStashes, stashChanges, popStash, dropStash, undoLastCommit, startInteractiveRebase, continueRebase } from '@/lib/api';
+import { commitChanges, getCommitChanges, getCommitFileDiff, merge, cherryPick, createBranch, fetchRepo, pullRepo, pushRepo, getStashes, stashChanges, popStash, dropStash, undoLastCommit, startInteractiveRebase, continueRebase, deleteBranch, getOperation, abortOperation, type GitAuth, type OperationStatus } from '@/lib/api';
 import { checkout, getTags, createTag, deleteTag, appendFile, getBlamePorcelain, getReflog, reset, openDifftool, restoreAll, getCustomGraph, initRepo, getDiffFile, dropStashElectron, gitRm, bisectStart, bisectReset, bisectGood, bisectBad, revertCommit, gitArchive, gitGc, gitMv, generateAICommitMessage, reviewChanges, getLog, stashPush, getDiffDetails, fetchCommitStatus, getConfig, getFileContentBinary, stageFile, unstageFile, getRepoStatus, getBranches, discardPath, discardUnstaged, getCommitChangesElectron, getCommitFileDiffElectron } from '@/lib/electron';
 import { planUndo } from '@/lib/undo';
+import { getBridge } from '@/lib/bridge';
+import { hasConflictMarkers, isConflicted, isStageable, isStaged as isStagedEntry, isUnstaged } from '@/lib/status';
+import { filterHistory, isFilterActive } from '@/lib/historyFilter';
 import DiffView from '@/components/DiffView';
 import InternalDiffView from '@/components/InternalDiffView';
 import PatchView from '@/components/PatchView';
@@ -130,6 +133,9 @@ export function InteractiveTerminalGraph({ content, onCommitSelect, onAction, co
                                 <ContextMenuItem onClick={() => onAction?.('cherrypick', commitStub)}>
                                     Cherry-Pick
                                 </ContextMenuItem>
+                                <ContextMenuItem onClick={() => onAction?.('rebase', commitStub)}>
+                                    Interactive Rebase onto this Commit
+                                </ContextMenuItem>
                                 <ContextMenuSeparator />
                                 <ContextMenuItem onClick={() => onAction?.('tag', commitStub)}>
                                     Create Tag...
@@ -227,7 +233,11 @@ export default function Home() {
 
   // Git identity & credentials (read from git config: user.name, user.email, github.token)
   const [gitUser, setGitUser] = useState<{ name: string; email: string }>({ name: 'GitForge User', email: 'user@gitforge.local' });
-  const [gitAuth, setGitAuth] = useState<{ username?: string; token?: string }>({});
+  const [gitAuth, setGitAuth] = useState<GitAuth>({});
+
+  // Merge / cherry-pick / revert / rebase left half done
+  const [operation, setOperation] = useState<OperationStatus>({ state: 'none', conflicts: [] });
+  const loadedPathRef = useRef('');
 
   // Sync options
   const [pullStrategy, setPullStrategy] = useState<'merge' | 'rebase' | 'ff-only'>('merge');
@@ -394,6 +404,8 @@ export default function Home() {
 
   useEffect(() => {
       localStorage.setItem('theme', theme);
+      // Dialogs and menus are portals outside <main>, so the class goes on the root
+      document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
 
   // Keyboard Shortcuts Effect
@@ -406,23 +418,19 @@ export default function Home() {
       window.addEventListener('keydown', handleKeyDown);
 
       // Electron Menu Listeners
-      if (typeof window !== 'undefined' && (window as { require?: NodeRequire }).require) {
-          const { ipcRenderer } = (window as { require: NodeRequire }).require('electron');
-          ipcRenderer.on('menu:open-settings', () => setIsSettingsOpen(true));
-          ipcRenderer.on('menu:open-about', () => setIsAboutOpen(true));
-          ipcRenderer.on('menu:open-repo', (_: unknown, path: string) => {
-              setRepoPath(path);
-              loadRepo(50, path);
-          });
-      }
+      const bridge = getBridge();
+      bridge?.on('menu:open-settings', () => setIsSettingsOpen(true));
+      bridge?.on('menu:open-about', () => setIsAboutOpen(true));
+      bridge?.on('menu:open-repo', (_, path) => {
+          setRepoPath(path as string);
+          loadRepo(50, path as string);
+      });
 
       return () => {
           window.removeEventListener('keydown', handleKeyDown);
-          if (typeof window !== 'undefined' && (window as { require?: NodeRequire }).require) {
-              const { ipcRenderer } = (window as { require: NodeRequire }).require('electron');
-              ipcRenderer.removeAllListeners('menu:open-settings');
-              ipcRenderer.removeAllListeners('menu:open-repo');
-          }
+          bridge?.removeAllListeners('menu:open-settings');
+          bridge?.removeAllListeners('menu:open-about');
+          bridge?.removeAllListeners('menu:open-repo');
       };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- load-on-open effect; adding the loader fn would re-run on every render
   }, []);
@@ -449,22 +457,28 @@ export default function Home() {
     if (!path) return;
     if (!silent) setLoading(true);
     setError('');
-    // Clear selection when opening a new repo
-    if (limit === 50) {
+    // Only a different repository drops the selection; a refresh keeps the open diff
+    if (path !== loadedPathRef.current) {
+        loadedPathRef.current = path;
         setSelectedCommit(null);
         setCommitFiles([]);
         setSelectedFile(null);
         setDiffData(null);
         setViewMode('workdir');
+        setGitAuth({});
+        setCommitStatuses({});
+        setOperation({ state: 'none', conflicts: [] });
     }
     
     try {
-      const [statusData, logData, branchData, stashData] = await Promise.all([
+      const [statusData, logData, branchData, stashData, operationData] = await Promise.all([
         getRepoStatus(path),
         getLog(path, limit),
         getBranches(path),
-        getStashes(path).catch(() => []) 
+        getStashes(path).catch(() => []),
+        getOperation(path).catch((): OperationStatus => ({ state: 'none', conflicts: [] }))
       ]);
+      setOperation(operationData);
       setStatus(statusData);
       setHistory(logData);
       setBranches(branchData);
@@ -473,13 +487,17 @@ export default function Home() {
       // Update history limit state if it changed (ensures graph effect stays in sync)
       if (limit !== historyLimit) setHistoryLimit(limit);
       
+      // Refs, tags or HEAD may have moved without a new first commit
+      graphCache.current = {};
+
       // Trigger graph refresh via effect
       setGraphNonce(n => n + 1);
       
       // Load Tags via Electron IPC
       getTags(path).then(tagStr => {
           const parsed = tagStr.split('\n').filter(Boolean).map((line: string) => {
-              const [name, message] = line.split('|');
+              const [name, ...subject] = line.split('|');
+              const message = subject.join('|');
               return { name, message };
           });
           setTags(parsed);
@@ -512,9 +530,11 @@ export default function Home() {
                   email: emailLine?.substring(11) || 'user@gitforge.local',
               });
           }
-          if (tokenLine) {
-              setGitAuth({ token: tokenLine.substring(13) });
-          }
+          if (path !== loadedPathRef.current) return; // another repository was opened meanwhile
+          const tokenHostLine = lines.find((l: string) => l.startsWith('github.tokenhost='));
+          setGitAuth(tokenLine
+              ? { token: tokenLine.substring(13), tokenHost: tokenHostLine?.substring(17) }
+              : {});
 
           if (!tokenLine || !remoteLine) return;
           
@@ -575,10 +595,9 @@ export default function Home() {
   }, [activeGraphView, repoPath, historyLimit, graphNonce]);
 
   const handleBrowse = async () => {
-      // Use window.require to bypass the bundler and access Electron at runtime
-      if (typeof window !== 'undefined' && (window as { require?: NodeRequire }).require) {
-          const { ipcRenderer } = (window as { require: NodeRequire }).require('electron');
-          const result = await ipcRenderer.invoke('dialog:openDirectory');
+      const bridge = getBridge();
+      if (bridge) {
+          const result = await bridge.invoke<{ canceled: boolean; filePaths: string[] }>('dialog:openDirectory');
           if (result && !result.canceled && result.filePaths.length > 0) {
               const selectedPath = result.filePaths[0];
               setRepoPath(selectedPath);
@@ -591,9 +610,9 @@ export default function Home() {
 
   const handleInit = async () => {
       // Prompt for directory
-      if (typeof window !== 'undefined' && (window as { require?: NodeRequire }).require) {
-          const { ipcRenderer } = (window as { require: NodeRequire }).require('electron');
-          const result = await ipcRenderer.invoke('dialog:openDirectory');
+      const bridge = getBridge();
+      if (bridge) {
+          const result = await bridge.invoke<{ canceled: boolean; filePaths: string[] }>('dialog:openDirectory');
           if (result && !result.canceled && result.filePaths.length > 0) {
               const selectedPath = result.filePaths[0];
               try {
@@ -677,16 +696,21 @@ function isImage(path: string) {
     return /\.(png|jpg|jpeg|gif|svg|webp|bmp)$/i.test(path);
 }
 
-  const handleFileClick = async (filePath: string, isStagedView?: boolean) => {
+  const handleFileClick = async (
+      filePath: string,
+      isStagedView?: boolean,
+      commit: CommitInfo | null = selectedCommit,
+      keepMode = false,
+  ) => {
     setSelectedFile(filePath);
-    setIsPatchMode(false);
+    if (!keepMode) setIsPatchMode(false);
     try {
         let diff;
         
         // Determine staging status for workdir view
         // Priority: Explicit argument > Fallback to status check
         let isStaged = false;
-        if (!selectedCommit) {
+        if (!commit) {
             const fileStatus = status?.files?.find((f: GitFileEntry) => f.path === filePath)?.status || '';
             isStaged = isStagedView !== undefined 
                 ? isStagedView 
@@ -698,14 +722,14 @@ function isImage(path: string) {
             const originalBase64 = await getFileContentBinary(repoPath, 'HEAD', filePath);
             let modifiedBase64 = null;
             
-            if (!selectedCommit) {
+            if (!commit) {
                 if (isStaged) {
                     modifiedBase64 = await getFileContentBinary(repoPath, '', filePath); // git show :path
                 }
                 // Unstaged images in workdir are tricky to read in Electron without file protocol, 
                 // skipping for now or user sees broken image if not staged.
             } else {
-                modifiedBase64 = await getFileContentBinary(repoPath, selectedCommit.id, filePath);
+                modifiedBase64 = await getFileContentBinary(repoPath, commit.id, filePath);
             }
             
             diff = {
@@ -713,7 +737,7 @@ function isImage(path: string) {
                 originalUrl: originalBase64 ? `data:image/png;base64,${originalBase64}` : '',
                 modifiedUrl: modifiedBase64 ? `data:image/png;base64,${modifiedBase64}` : ''
             };
-        } else if (!selectedCommit) {
+        } else if (!commit) {
             const details = await getDiffDetails(repoPath, filePath, isStaged);
             
             diff = {
@@ -724,10 +748,10 @@ function isImage(path: string) {
             };
         } else {
             try {
-                diff = await getCommitFileDiffElectron(repoPath, selectedCommit.id, filePath);
+                diff = await getCommitFileDiffElectron(repoPath, commit.id, filePath);
             } catch (err) {
                 console.error("Electron diff failed, trying API", err);
-                diff = await getCommitFileDiff(repoPath, selectedCommit.id, filePath);
+                diff = await getCommitFileDiff(repoPath, commit.id, filePath);
             }
         }
         setDiffData(diff);
@@ -735,6 +759,16 @@ function isImage(path: string) {
         console.error("Failed to load diff", err);
     }
   };
+
+  // Keep an open working tree diff in step with the refreshed status
+  useEffect(() => {
+      if (!selectedFile || selectedCommit || viewMode !== 'workdir') return;
+      const entry = status?.files?.find((f: GitFileEntry) => f.path === selectedFile);
+      let staged = !!diffData?.isStaged;
+      if (entry) staged = staged ? isStagedEntry(entry) : !isUnstaged(entry);
+      handleFileClick(selectedFile, staged, null, true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs only when a refresh delivers a new status
+  }, [status]);
 
   const loadMore = () => {
       const newLimit = historyLimit + 50;
@@ -750,9 +784,10 @@ function isImage(path: string) {
           setCommitMessage('');
           setAmend(false);
           if (pushOnCommit) {
-              await pushRepo(repoPath, { auth: gitAuth });
+              await runThenRefresh(() => pushRepo(repoPath, { auth: gitAuth }));
+          } else {
+              await loadRepo(historyLimit);
           }
-          await loadRepo(historyLimit);
       } catch (err) {
           setError(errMsg(err));
       } finally {
@@ -855,6 +890,19 @@ function isImage(path: string) {
       }
   };
 
+  // Refreshes even when the action fails: it may have changed the repository
+  // part way (conflicts) or earlier steps (commit before push) may have worked.
+  const runThenRefresh = async (action: () => Promise<unknown>) => {
+      let failure: unknown;
+      try {
+          await action();
+      } catch (err) {
+          failure = err;
+      }
+      await loadRepo(historyLimit);
+      if (failure) setError(errMsg(failure)); // after loadRepo, which clears the error
+  };
+
   // Actions
   const handleCheckout = async (target: string) => {
       // Don't do anything if we are already on this branch/commit
@@ -862,7 +910,7 @@ function isImage(path: string) {
       if (currentBranch && (currentBranch.name === target || currentBranch.commitId === target || currentBranch.commitId?.startsWith(target))) return;
 
       // Check for uncommitted changes
-      const hasChanges = status?.files?.some((f: GitFileEntry) => f.status.includes("Modified") || f.status.includes("Staged") || f.status.includes("Untracked"));
+      const hasChanges = !!status?.files?.length;
       
       if (hasChanges) {
           if (confirm("You have local changes. Stash them and checkout? \n\nClick OK to Stash & Checkout.\nClick Cancel to abort.")) {
@@ -894,10 +942,7 @@ function isImage(path: string) {
       if (!confirm(`Are you sure you want to merge ${target} into current HEAD?`)) return;
       setActionLoading(true);
       try {
-          await merge(repoPath, target);
-          await loadRepo(historyLimit);
-      } catch (err) {
-          setError(errMsg(err));
+          await runThenRefresh(() => merge(repoPath, target));
       } finally {
           setActionLoading(false);
       }
@@ -907,10 +952,7 @@ function isImage(path: string) {
       if (!confirm(`Cherry-pick commit ${commitSha.substring(0,7)}?`)) return;
       setActionLoading(true);
       try {
-          await cherryPick(repoPath, commitSha);
-          await loadRepo(historyLimit);
-      } catch (err) {
-          setError(errMsg(err));
+          await runThenRefresh(() => cherryPick(repoPath, commitSha));
       } finally {
           setActionLoading(false);
       }
@@ -928,6 +970,43 @@ function isImage(path: string) {
           setError(errMsg(err));
       } finally {
           setActionLoading(false);
+      }
+  };
+
+  const handleDeleteBranch = async (name: string) => {
+      if (!confirm(`Delete branch ${name}? Commits that only exist on this branch will be lost, even if it is not merged.`)) return;
+      setActionLoading(true);
+      try {
+          await runThenRefresh(() => deleteBranch(repoPath, name));
+      } finally {
+          setActionLoading(false);
+      }
+  };
+
+  const handleAbortOperation = async () => {
+      if (!confirm(`Abort the ${operation.state}? Conflict resolutions made so far will be lost.`)) return;
+      setActionLoading(true);
+      try {
+          await runThenRefresh(() => abortOperation(repoPath));
+      } finally {
+          setActionLoading(false);
+      }
+  };
+
+  // Opens the conflict editor, or offers to mark the file resolved when there is nothing left to edit
+  const handleResolve = async (file: { path: string }) => {
+      try {
+          const details = await getDiffDetails(repoPath, file.path, false);
+          if (hasConflictMarkers(details.modified)) {
+              setSelectedCommit(null);
+              await handleFileClick(file.path, false, null);
+              return;
+          }
+          if (!confirm(`Mark ${file.path} as resolved?`)) return;
+          await stageFile(repoPath, file.path);
+          await loadRepo(historyLimit);
+      } catch (e) {
+          setError(errMsg(e));
       }
   };
 
@@ -1032,7 +1111,7 @@ function isImage(path: string) {
   };
 
   const handleRestoreAll = async () => {
-      if (!confirm("Discard all uncommitted changes? This cannot be undone.")) return;
+      if (!confirm("Discard all uncommitted changes AND permanently delete all untracked files and folders? This cannot be undone.")) return;
       setActionLoading(true);
       try {
           await restoreAll(repoPath);
@@ -1059,15 +1138,12 @@ function isImage(path: string) {
   const handlePull = async () => {
       setActionLoading(true);
       try {
-          await pullRepo(repoPath, {
+          await runThenRefresh(() => pullRepo(repoPath, {
               strategy: pullStrategy,
               authorName: gitUser.name,
               authorEmail: gitUser.email,
               auth: gitAuth,
-          });
-          await loadRepo(historyLimit);
-      } catch (err) {
-          setError(errMsg(err));
+          }));
       } finally {
           setActionLoading(false);
       }
@@ -1076,14 +1152,12 @@ function isImage(path: string) {
   const handlePush = async (options?: { forceWithLease?: boolean; pushTags?: boolean; setUpstream?: boolean }) => {
       setActionLoading(true);
       try {
-          await pushRepo(repoPath, {
+          await runThenRefresh(() => pushRepo(repoPath, {
               forceWithLease: options?.forceWithLease ?? false,
               pushTags: options?.pushTags ?? false,
               setUpstream: options?.setUpstream ?? false,
               auth: gitAuth,
-          });
-      } catch (err) {
-          setError(errMsg(err));
+          }));
       } finally {
           setActionLoading(false);
       }
@@ -1106,11 +1180,10 @@ function isImage(path: string) {
   const handleStashPop = async (index = 0) => {
       setActionLoading(true);
       try {
-          await popStash(repoPath, index);
-          await loadRepo(historyLimit);
-          setIsStashDialogOpen(false);
-      } catch (err) {
-          setError(errMsg(err));
+          await runThenRefresh(async () => {
+              await popStash(repoPath, index);
+              setIsStashDialogOpen(false);
+          });
       } finally {
           setActionLoading(false);
       }
@@ -1193,16 +1266,13 @@ function isImage(path: string) {
       setIsRebaseOpen(false);
       setActionLoading(true);
       try {
-          await continueRebase(
+          await runThenRefresh(() => continueRebase(
               repoPath,
               rebaseTarget,
               instructions.map((i) => ({ action: i.action, sha: i.id, message: i.message })),
               gitUser.name,
               gitUser.email
-          );
-          await loadRepo(historyLimit);
-      } catch (err) {
-          setError(errMsg(err));
+          ));
       } finally {
           setActionLoading(false);
       }
@@ -1264,9 +1334,9 @@ function isImage(path: string) {
 
   const handleArchive = async (commitId: string) => {
        // Open Save Dialog via Electron
-       if (typeof window !== 'undefined' && (window as { require?: NodeRequire }).require) {
-          const { ipcRenderer } = (window as { require: NodeRequire }).require('electron');
-          const { canceled, filePath } = await ipcRenderer.invoke('dialog:saveFile', {
+       const bridge = getBridge();
+      if (bridge) {
+          const { canceled, filePath } = await bridge.invoke<{ canceled: boolean; filePath?: string }>('dialog:saveFile', {
               defaultPath: `archive-${commitId.substring(0,7)}.zip`
           });
           if (canceled || !filePath) return;
@@ -1294,6 +1364,12 @@ function isImage(path: string) {
           setActionLoading(false);
       }
   };
+
+  const concluding = ['merge', 'cherry-pick', 'revert'].includes(operation.state);
+  const canCommit = !status?.files?.some(isConflicted)
+      && (amend || concluding || !!status?.files?.some(isStagedEntry));
+
+  const historyFilter = { text: historySearch, author: searchAuthor, date: searchDate };
 
   return (
     <main className={`flex h-screen pb-[20px] bg-background ${theme === 'dark' ? 'dark text-foreground' : ''}`}>
@@ -1349,7 +1425,7 @@ function isImage(path: string) {
                 variant={viewMode === 'workdir' ? 'secondary' : 'outline'}
                 size="sm" 
                 className="w-full justify-start"
-                onClick={() => { setViewMode('workdir'); setSelectedFile(null); setDiffData(null); }}
+                onClick={() => { setViewMode('workdir'); setSelectedCommit(null); setSelectedFile(null); setDiffData(null); }}
             >
                 <FolderOpen className="h-4 w-4 mr-2" /> Working Directory
             </Button>
@@ -1443,8 +1519,9 @@ function isImage(path: string) {
             <SidebarSection title="Local Branches">
                   <div className="space-y-1">
                       {branches.filter(b => !b.isRemote && b.name.toLowerCase().includes(branchSearch.toLowerCase())).map(b => (
+                        <ContextMenu key={b.name}>
+                        <ContextMenuTrigger asChild>
                         <div 
-                            key={b.name} 
                             className={`text-sm px-2 py-1 rounded cursor-grab active:cursor-grabbing truncate flex items-center gap-2 ${b.isCurrentRepositoryHead ? 'bg-primary/10 text-primary font-bold' : 'hover:bg-muted text-muted-foreground'}`}
                             title={b.name}
                             onClick={() => handleCheckout(b.name)}
@@ -1454,6 +1531,13 @@ function isImage(path: string) {
                           {b.isCurrentRepositoryHead && <div className="w-1.5 h-1.5 rounded-full bg-primary flex-shrink-0" />}
                           <span className="truncate">{b.name}</span>
                         </div>
+                        </ContextMenuTrigger>
+                        <ContextMenuContent>
+                            <ContextMenuItem onClick={() => handleDeleteBranch(b.name)} disabled={b.isCurrentRepositoryHead} className="text-destructive focus:text-destructive">
+                                <Trash className="w-3 h-3 mr-2" /> Delete Branch
+                            </ContextMenuItem>
+                        </ContextMenuContent>
+                        </ContextMenu>
                       ))}
                   </div>
             </SidebarSection>
@@ -1711,6 +1795,18 @@ function isImage(path: string) {
           </div>
         )}
 
+        {operation.state !== 'none' && (
+          <div role="status" className="px-4 py-2 bg-yellow-500/10 text-sm border-b flex justify-between items-center flex-shrink-0">
+            <span>
+              A {operation.state} is in progress.{' '}
+              {operation.conflicts.length > 0
+                  ? `${operation.conflicts.length} file(s) with conflicts: resolve them under Unstaged Changes.`
+                  : operation.state === 'rebase' ? 'Finish it in a terminal or abort it.' : 'No conflicts left: commit to finish.'}
+            </span>
+            <Button variant="outline" size="sm" onClick={handleAbortOperation} disabled={actionLoading}>Abort {operation.state}</Button>
+          </div>
+        )}
+
         {/* Content Area */}
         <div className="flex-1 flex overflow-hidden h-full">
           {/* Status Column */}
@@ -1738,13 +1834,13 @@ function isImage(path: string) {
                         >
                             <RefreshCw className="h-3 w-3" />
                         </Button>
-                        {status?.files?.some((f: GitFileEntry) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified") && (
+                        {status?.files?.some(isStageable) && (
                             <Button variant="ghost" size="sm" onClick={async () => {
                                 if (!status?.files) return;
                                 setActionLoading(true);
                                 try {
                                     for (const file of status.files) {
-                                        if (file.status.includes("Unstaged") || file.status.includes("Workdir") || file.status.includes("Untracked") || file.status === "Modified") {
+                                        if (isStageable(file)) {
                                             await stageFile(repoPath, file.path);
                                         }
                                     }
@@ -1754,13 +1850,13 @@ function isImage(path: string) {
                                 Stage All
                             </Button>
                         )}
-                        {status?.files?.some((f: GitFileEntry) => f.status.includes("Staged") || f.status.includes("Index")) && (
+                        {status?.files?.some(isStagedEntry) && (
                             <Button variant="ghost" size="sm" onClick={async () => {
                                 if (!status?.files) return;
                                 setActionLoading(true);
                                 try {
                                     for (const file of status.files) {
-                                        if (file.status.includes("Staged") || file.status.includes("Index")) {
+                                        if (isStagedEntry(file)) {
                                             await unstageFile(repoPath, file.path);
                                         }
                                     }
@@ -1833,13 +1929,15 @@ function isImage(path: string) {
                         <ContextMenuItem onClick={() => handleCherryPick(selectedCommit.id)}>
                             Cherry-Pick
                         </ContextMenuItem>
+                        <ContextMenuItem onClick={() => handleStartRebase(selectedCommit.id)}>
+                            Interactive Rebase onto this Commit
+                        </ContextMenuItem>
                         <ContextMenuItem onClick={async () => {
                              if(!confirm(`Revert commit ${selectedCommit.id.substring(0,7)}? This will create a new commit that undoes these changes.`)) return;
                              setActionLoading(true);
                              try {
-                                 await revertCommit(repoPath, selectedCommit.id);
-                                 await loadRepo(historyLimit);
-                             } catch (e) { setError(errMsg(e)); }
+                                 await runThenRefresh(() => revertCommit(repoPath, selectedCommit.id));
+                             }
                              finally { setActionLoading(false); }
                         }}>
                             Revert Commit
@@ -1895,14 +1993,14 @@ function isImage(path: string) {
                         <div className="flex-1 flex flex-col min-h-0 border-b bg-background">
                             <div className="p-2 pb-0 flex-shrink-0 bg-background z-10">
                                 <div className="px-2 py-1 text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
-                                    <span>Staged Changes ({status?.files?.filter((f: GitFileEntry) => f.status.includes("Staged")).length || 0})</span>
+                                    <span>Staged Changes ({status?.files?.filter(isStagedEntry).length || 0})</span>
                                     <div className="flex gap-1">
                                         <Button 
                                             variant="ghost" 
                                             size="sm" 
                                             className="h-5 px-2 text-[10px]"
                                             onClick={async () => {
-                                                const staged = status?.files?.filter((f: GitFileEntry) => f.status.includes("Staged")) || [];
+                                                const staged = status?.files?.filter(isStagedEntry) || [];
                                                 if (staged.length === 0) return;
                                                 setActionLoading(true);
                                                 try {
@@ -1920,7 +2018,7 @@ function isImage(path: string) {
                                             size="sm" 
                                             className="h-5 px-2 text-[10px] text-destructive hover:text-destructive hover:bg-destructive/10"
                                             onClick={async () => {
-                                                const staged = status?.files?.filter((f: GitFileEntry) => f.status.includes("Staged")) || [];
+                                                const staged = status?.files?.filter(isStagedEntry) || [];
                                                 if (staged.length === 0) return;
                                                 if (!confirm("Discard all staged changes? This cannot be undone.")) return;
                                                 setActionLoading(true);
@@ -1940,18 +2038,15 @@ function isImage(path: string) {
                             <ScrollArea className="flex-1 min-h-0">
                                 <div className="p-2 pt-0">
                                     <FileTree 
-                                        files={status?.files?.filter((f: GitFileEntry) => f.status.includes("Staged") || f.status.includes("Index")) || []}
+                                        files={status?.files?.filter(isStagedEntry) || []}
                                         selectedFile={selectedFile}
-                                        onFileClick={(path) => { setSelectedCommit(null); handleFileClick(path, true); }}
+                                        onFileClick={(path) => { setSelectedCommit(null); handleFileClick(path, true, null); }}
                                         onToggleStage={async (file) => {
                                             try { await unstageFile(repoPath, file.path); await loadRepo(historyLimit); }
                                             catch (e) { setError(errMsg(e)); }
                                         }}
                                         viewMode={viewMode}
-                                        onResolve={async (file) => {
-                                            try { await stageFile(repoPath, file.path); await loadRepo(historyLimit); }
-                                            catch (err) { setError(errMsg(err)); }
-                                        }}
+                                        onResolve={handleResolve}
                                         onIgnore={handleIgnoreFile}
                                         onHistory={handleFileHistory}
                                         onDelete={async (path) => {
@@ -1973,14 +2068,14 @@ function isImage(path: string) {
                         <div className="flex-1 flex flex-col min-h-0 bg-background">
                             <div className="p-2 pb-0 flex-shrink-0 bg-background z-10">
                                 <div className="px-2 py-1 text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center justify-between">
-                                    <span>Unstaged Changes ({status?.files?.filter((f: GitFileEntry) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified").length || 0})</span>
+                                    <span>Unstaged Changes ({status?.files?.filter(isUnstaged).length || 0})</span>
                                     <div className="flex gap-1">
                                         <Button 
                                             variant="ghost" 
                                             size="sm" 
                                             className="h-5 px-2 text-[10px]"
                                             onClick={async () => {
-                                                const unstaged = status?.files?.filter((f: GitFileEntry) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified") || [];
+                                                const unstaged = status?.files?.filter(isStageable) || [];
                                                 if (unstaged.length === 0) return;
                                                 setActionLoading(true);
                                                 try {
@@ -1998,9 +2093,9 @@ function isImage(path: string) {
                                             size="sm" 
                                             className="h-5 px-2 text-[10px] text-destructive hover:text-destructive hover:bg-destructive/10"
                                             onClick={async () => {
-                                                const unstaged = status?.files?.filter((f: GitFileEntry) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified") || [];
+                                                const unstaged = status?.files?.filter(isStageable) || [];
                                                 if (unstaged.length === 0) return;
-                                                if (!confirm("Discard all unstaged changes? This cannot be undone.")) return;
+                                                if (!confirm("Discard all unstaged changes? Untracked files will be permanently deleted. This cannot be undone.")) return;
                                                 setActionLoading(true);
                                                 try {
                                                     for (const f of unstaged) {
@@ -2018,18 +2113,16 @@ function isImage(path: string) {
                             <ScrollArea className="flex-1 min-h-0">
                                 <div className="p-2 pt-0">
                                     <FileTree 
-                                        files={status?.files?.filter((f: GitFileEntry) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified") || []}
+                                        files={status?.files?.filter(isUnstaged) || []}
                                         selectedFile={selectedFile}
-                                        onFileClick={(path) => { setSelectedCommit(null); handleFileClick(path, false); }}
+                                        onFileClick={(path) => { setSelectedCommit(null); handleFileClick(path, false, null); }}
                                         onToggleStage={async (file) => {
+                                            if (isConflicted(file)) { await handleResolve(file); return; }
                                             try { await stageFile(repoPath, file.path); await loadRepo(historyLimit); }
                                             catch (e) { setError(errMsg(e)); }
                                         }}
                                         viewMode={viewMode}
-                                        onResolve={async (file) => {
-                                            try { await stageFile(repoPath, file.path); await loadRepo(historyLimit); }
-                                            catch (err) { setError(errMsg(err)); }
-                                        }}
+                                        onResolve={handleResolve}
                                         onIgnore={handleIgnoreFile}
                                         onHistory={handleFileHistory}
                                         onDelete={async (path) => {
@@ -2151,13 +2244,13 @@ function isImage(path: string) {
                         value={commitMessage}
                         onChange={(e) => setCommitMessage(e.target.value)}
                         className="text-xs resize-none h-20 shadow-none border-muted"
-                        disabled={!amend && !status?.files?.some((f: GitFileEntry) => f.status.includes("Index") || f.status === "Staged")}
+                        disabled={!canCommit}
                     />
                     <Button 
                         size="sm" 
                         className="w-full" 
                         onClick={handleCommit} 
-                        disabled={isCommitting || !commitMessage || (!amend && !status?.files?.some((f: GitFileEntry) => f.status.includes("Index") || f.status === "Staged"))}
+                        disabled={isCommitting || !commitMessage || !canCommit}
                     >
                         {isCommitting ? 'Committing...' : (amend ? 'Amend Commit' : 'Commit')}
                     </Button>
@@ -2248,6 +2341,17 @@ function isImage(path: string) {
                                 modifiedUrl={diffData.modifiedUrl ?? ''} 
                                 fileName={selectedFile} 
                             />
+                        ) : viewMode === 'workdir' && hasConflictMarkers(diffData.modifiedContent) ? (
+                            <MergeConflictView 
+                                filePath={selectedFile} 
+                                content={diffData.modifiedContent ?? ''} 
+                                repoPath={repoPath}
+                                onResolve={async () => {
+                                    try { await stageFile(repoPath, selectedFile); }
+                                    catch (e) { setError(errMsg(e)); }
+                                    await loadRepo(historyLimit);
+                                }}
+                            />
                         ) : isHunkMode && viewMode === 'workdir' ? (
                             <HunkView
                                 repoPath={repoPath}
@@ -2267,17 +2371,6 @@ function isImage(path: string) {
                                 isStaged={!!diffData.isStaged}
                             />
                         ) : (
-                            diffData.modifiedContent?.includes('<<<<<<<') && diffData.modifiedContent?.includes('=======') && diffData.modifiedContent?.includes('>>>>>>>') ? (
-                                <MergeConflictView 
-                                    filePath={selectedFile} 
-                                    content={diffData.modifiedContent} 
-                                    repoPath={repoPath}
-                                    onResolve={() => {
-                                        loadRepo(historyLimit);
-                                        handleFileClick(selectedFile);
-                                    }}
-                                />
-                            ) : (
                                 useInternalDiff ? (
                                     <InternalDiffView 
                                         original={diffData.originalContent ?? ''} 
@@ -2294,7 +2387,6 @@ function isImage(path: string) {
                                         renderSideBySide={diffMode === 'side-by-side'}
                                     />
                                 )
-                            )
                         )}
                      </div>
                  </div>
@@ -2354,12 +2446,26 @@ function isImage(path: string) {
                         <div className={`flex-1 overflow-hidden relative ${selectedCommit ? 'h-1/2 border-b border-slate-800' : 'h-full'}`}>
                             <ScrollArea className="h-full w-full bg-slate-950 text-slate-100">
                                 <div className="p-6 w-fit min-w-full">
-                                    <InteractiveTerminalGraph 
-                                        content={textGraph} 
-                                        onCommitSelect={handleTerminalCommitClick} 
-                                        onAction={handleGraphAction}
-                                        commitStatuses={commitStatuses}
-                                    />
+                                    {isFilterActive(historyFilter) ? (
+                                        <div className="font-mono text-sm">
+                                            <div className="text-[10px] text-slate-400 mb-2">Matches among the {history.length} loaded commits</div>
+                                            {filterHistory(history, historyFilter).map(c => (
+                                                <button key={c.id} type="button" onClick={() => handleCommitClick(c)} className="flex gap-3 w-full text-left px-2 py-0.5 rounded hover:bg-white/10">
+                                                    <span className="text-yellow-400">{c.id.substring(0, 7)}</span>
+                                                    <span className="text-slate-400">{c.timestamp?.substring(0, 10)}</span>
+                                                    <span className="text-blue-300">{c.author}</span>
+                                                    <span>{c.message}</span>
+                                                </button>
+                                            ))}
+                                        </div>
+                                    ) : (
+                                        <InteractiveTerminalGraph 
+                                            content={textGraph} 
+                                            onCommitSelect={handleTerminalCommitClick} 
+                                            onAction={handleGraphAction}
+                                            commitStatuses={commitStatuses}
+                                        />
+                                    )}
                                 </div>
                             </ScrollArea>
                         </div>
@@ -2586,7 +2692,8 @@ function isImage(path: string) {
         onOpenChange={setIsFileSearchOpen} 
         repoPath={repoPath} 
         onSelect={(path) => {
-            handleFileClick(path);
+            setSelectedCommit(null);
+            handleFileClick(path, undefined, null);
         }} 
       />
 
@@ -2596,7 +2703,7 @@ function isImage(path: string) {
         repoPath={repoPath}
         hasHistory={history.length > 0}
         hasRemotes={branches.some(b => b.isRemote)}
-        hasStagedChanges={!!status?.files?.some((f: GitFileEntry) => f.status.includes("Index") || f.status === "Staged")}
+        hasStagedChanges={!!status?.files?.some(isStagedEntry)}
         theme={theme}
         actions={{
             fetch: handleFetch,
@@ -2650,8 +2757,8 @@ function isImage(path: string) {
           <div className="flex items-center gap-3">
               {status?.files && (
                   <>
-                      <span>{status.files.filter((f: GitFileEntry) => f.status.includes("Staged") || f.status.includes("Index")).length} staged</span>
-                      <span>{status.files.filter((f: GitFileEntry) => f.status.includes("Unstaged") || f.status.includes("Workdir") || f.status.includes("Untracked") || f.status === "Modified").length} unstaged</span>
+                      <span>{status.files.filter(isStagedEntry).length} staged</span>
+                      <span>{status.files.filter(isUnstaged).length} unstaged</span>
                   </>
               )}
               <span 

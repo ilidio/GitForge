@@ -1,5 +1,6 @@
 'use client';
 
+import { getBridge } from '@/lib/bridge';
 import React, { useState, useEffect, useCallback } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -20,9 +21,6 @@ interface Worktree {
     branch: string;
 }
 
-type ElectronWindow = Window & {
-    require?: (module: string) => { ipcRenderer: { invoke: (channel: string) => Promise<{ canceled: boolean; filePaths: string[] }> } };
-};
 
 export default function WorktreeDialog({ open, onOpenChange, repoPath }: WorktreeDialogProps) {
     const [worktrees, setWorktrees] = useState<Worktree[]>([]);
@@ -93,10 +91,9 @@ export default function WorktreeDialog({ open, onOpenChange, repoPath }: Worktre
     };
     
     const handleBrowse = async () => {
-        const electronWindow = window as ElectronWindow;
-        if (typeof window !== 'undefined' && electronWindow.require) {
-            const { ipcRenderer } = electronWindow.require('electron');
-            const result = await ipcRenderer.invoke('dialog:openDirectory');
+        const bridge = getBridge();
+        if (bridge) {
+            const result = await bridge.invoke<{ canceled: boolean; filePaths: string[] }>('dialog:openDirectory');
             if (result && !result.canceled && result.filePaths.length > 0) {
                 setNewPath(result.filePaths[0]);
             }

@@ -53,10 +53,16 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
             
             if (hasMaster && hasDevelop) {
                 setIsInitialized(true);
-                // Load prefixes if available
-                const f = lines.find((l: string) => l.startsWith('gitflow.prefix.feature='));
-                if (f) setFeaturePrefix(f.split('=')[1]);
-                // ... others
+                // Use the configured branches and prefixes, not the defaults
+                const load = (key: string, set: (value: string) => void) => {
+                    const line = lines.find((l: string) => l.startsWith(`${key}=`));
+                    if (line) set(line.slice(key.length + 1).trim());
+                };
+                load('gitflow.branch.master', setMasterBranch);
+                load('gitflow.branch.develop', setDevelopBranch);
+                load('gitflow.prefix.feature', setFeaturePrefix);
+                load('gitflow.prefix.release', setReleasePrefix);
+                load('gitflow.prefix.hotfix', setHotfixPrefix);
             } else {
                 setIsInitialized(false);
             }
@@ -89,26 +95,25 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
         }
     };
 
-    const startFeature = async () => {
-        if (!featureName) return;
+    const startBranch = async (base: string, name: string, reset: () => void) => {
         setLoading(true);
         try {
-            // Checkout develop
-            await checkout(repoPath, developBranch);
-            // Create feature branch
-            await createBranch(repoPath, `${featurePrefix}${featureName}`);
-            setFeatureName('');
+            await checkout(repoPath, base);
+            await createBranch(repoPath, name);
+            await checkout(repoPath, name);
+            reset();
             onOpenChange(false);
-            onRefresh();
         } catch (e) {
             alert(errMsg(e));
         } finally {
             setLoading(false);
+            onRefresh(); // the first checkout may have succeeded even if a later step failed
         }
     };
 
-    
-    // ... Implement startRelease, startHotfix similarly
+    const startFeature = () => {
+        if (featureName) startBranch(developBranch, `${featurePrefix}${featureName}`, () => setFeatureName(''));
+    };
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
@@ -184,15 +189,8 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
                                     <Input value={releaseName} onChange={e => setReleaseName(e.target.value)} placeholder="1.0.0" />
                                 </div>
                             </div>
-                            <Button className="w-full" onClick={async () => {
-                                 if (!releaseName) return;
-                                 setLoading(true);
-                                 try {
-                                     await checkout(repoPath, developBranch);
-                                     await createBranch(repoPath, `${releasePrefix}${releaseName}`);
-                                     onOpenChange(false);
-                                     onRefresh();
-                                 } catch (e) { alert(errMsg(e)); } finally { setLoading(false); }
+                            <Button className="w-full" onClick={() => {
+                                if (releaseName) startBranch(developBranch, `${releasePrefix}${releaseName}`, () => setReleaseName(''));
                             }} disabled={!releaseName}>
                                 <Play className="w-4 h-4 mr-2" /> Start Release
                             </Button>
@@ -209,15 +207,8 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
                                     <Input value={hotfixName} onChange={e => setHotfixName(e.target.value)} placeholder="1.0.1" />
                                 </div>
                             </div>
-                            <Button className="w-full" onClick={async () => {
-                                 if (!hotfixName) return;
-                                 setLoading(true);
-                                 try {
-                                     await checkout(repoPath, masterBranch);
-                                     await createBranch(repoPath, `${hotfixPrefix}${hotfixName}`);
-                                     onOpenChange(false);
-                                     onRefresh();
-                                 } catch (e) { alert(errMsg(e)); } finally { setLoading(false); }
+                            <Button className="w-full" onClick={() => {
+                                if (hotfixName) startBranch(masterBranch, `${hotfixPrefix}${hotfixName}`, () => setHotfixName(''));
                             }} disabled={!hotfixName}>
                                 <Play className="w-4 h-4 mr-2" /> Start Hotfix
                             </Button>
