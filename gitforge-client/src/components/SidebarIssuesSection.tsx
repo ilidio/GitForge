@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { AlertCircle, ExternalLink, RefreshCw, CheckCircle2 } from 'lucide-react';
+import { AlertCircle, ExternalLink, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { getConfig } from '@/lib/electron';
 import SidebarSection from '@/components/SidebarSection';
@@ -30,6 +30,7 @@ export default function SidebarIssuesSection({ repoPath }: SidebarIssuesSectionP
         if (repoPath) {
             loadConfig();
         }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load-on-open effect; adding the loader fn would re-run on every render
     }, [repoPath]);
 
     const loadConfig = async () => {
@@ -57,14 +58,14 @@ export default function SidebarIssuesSection({ repoPath }: SidebarIssuesSectionP
             
             if (!owner || !repo) throw new Error("Could not parse repo URL");
 
-            const headers: any = { 'Accept': 'application/vnd.github.v3+json' };
+            const headers: Record<string, string> = { 'Accept': 'application/vnd.github.v3+json' };
             if (token) headers['Authorization'] = `token ${token}`;
 
             const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/issues?state=open&sort=updated`, { headers });
             if (!res.ok) throw new Error("Failed to fetch Issues");
             const data = await res.json();
             // Filter out PRs (GitHub API returns PRs as issues too)
-            setIssues(data.filter((i: any) => !i.pull_request));
+            setIssues(data.filter((i: { pull_request?: unknown }) => !i.pull_request));
         } catch (e) {
             console.error(e);
         } finally {

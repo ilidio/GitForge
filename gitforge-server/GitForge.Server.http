@@ -1,6 +1,6 @@
-@GitForge.Server_HostAddress = http://localhost:5013
+@GitForge.Server_HostAddress = http://localhost:5030
 
-GET {{GitForge.Server_HostAddress}}/weatherforecast/
+GET {{GitForge.Server_HostAddress}}/api/repository/status?repoPath=/path/to/repo
 Accept: application/json
 
 ###

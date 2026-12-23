@@ -1,8 +1,15 @@
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { Command } from 'cmdk';
-import { Search, GitBranch, RefreshCw, ArrowDown, ArrowUp, Plus, Trash, Tag, Settings, FileCode, CheckCircle, Save, History, FileText, Terminal, Archive, Sparkles, ArrowRightLeft, FolderOpen } from 'lucide-react';
-import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { Search, GitBranch, RefreshCw, ArrowDown, ArrowUp, Settings, CheckCircle, Save, History, FileText, Terminal, Archive, Sparkles, ArrowRightLeft, FolderOpen } from 'lucide-react';
+import { DialogTitle, DialogDescription } from '@/components/ui/dialog';
+
+type BridgeWindow = Window & {
+    gitforge?: {
+        invoke: (channel: string) => Promise<{ canceled: boolean; filePaths: string[] }>;
+        send: (channel: string, path: string) => void;
+    };
+};
 
 interface CommandPaletteProps {
     open: boolean;
@@ -71,18 +78,14 @@ export default function CommandPalette({ open, onOpenChange, actions, repoPath, 
         
         <Command.Group heading="Repository Actions">
             <Command.Item onSelect={() => { 
-                if (typeof window !== 'undefined' && (window as any).require) {
-                    const { ipcRenderer } = (window as any).require('electron');
-                    ipcRenderer.invoke('dialog:openDirectory').then((result: { canceled: boolean; filePaths: string[] }) => {
-                        if (result && !result.canceled && result.filePaths.length > 0) {
-                            // We need to trigger the open-repo logic. 
-                            // Since we don't have direct access to Home state here easily without adding it to actions,
-                            // we'll send a message that the Home component already listens to.
-                            ipcRenderer.send('menu:open-repo', result.filePaths[0]);
-                            onOpenChange(false);
-                        }
-                    });
-                }
+                const bridge = (window as BridgeWindow).gitforge;
+                bridge?.invoke('dialog:openDirectory').then(({ canceled, filePaths }) => {
+                    if (!canceled && filePaths.length > 0) {
+                        // Main echoes this back to the listener the Home page registers.
+                        bridge.send('menu:open-repo', filePaths[0]);
+                        onOpenChange(false);
+                    }
+                });
             }} className="relative flex cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none aria-selected:bg-accent aria-selected:text-accent-foreground">
                 <FolderOpen className="mr-2 h-4 w-4" />
                 <span>Open Repository...</span>

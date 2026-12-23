@@ -1,10 +1,9 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { applyPatch } from '@/lib/electron';
-import { Check, Plus, Minus } from 'lucide-react';
 
 interface PatchViewProps {
     diff: string;
@@ -24,7 +23,6 @@ export default function PatchView({ diff, repoPath, onStage, isStaged }: PatchVi
         const lines = diff.split('\n');
         const hunks: Hunk[] = [];
         let currentHunk: Hunk | null = null;
-        const headerLines: string[] = [];
 
         // Parse Git Diff to find Hunks
         // Header looks like: `diff --git ...` until `@@ ... @@`

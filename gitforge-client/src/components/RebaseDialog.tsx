@@ -11,8 +11,9 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { Textarea } from '@/components/ui/textarea';
 import { ChevronUp, ChevronDown, Trash2, GripVertical } from 'lucide-react';
-import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
+import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 
@@ -35,12 +36,13 @@ interface RebaseDialogProps {
     targetBranch: string;
 }
 
-type RebaseAction = 'pick' | 'reword' | 'edit' | 'squash' | 'fixup' | 'drop';
+type RebaseAction = 'pick' | 'reword' | 'squash' | 'fixup' | 'drop';
 
-function SortableItem({ inst, i, updateAction, moveUp, moveDown, isFirst, isLast }: {
+function SortableItem({ inst, i, updateAction, updateMessage, moveUp, moveDown, isFirst, isLast }: {
     inst: RebaseInstruction;
     i: number;
     updateAction: (i: number, action: RebaseAction) => void;
+    updateMessage: (i: number, message: string) => void;
     moveUp: (i: number) => void;
     moveDown: (i: number) => void;
     isFirst: boolean;
@@ -75,7 +77,6 @@ function SortableItem({ inst, i, updateAction, moveUp, moveDown, isFirst, isLast
             >
                 <option value="pick">Pick</option>
                 <option value="reword">Reword</option>
-                <option value="edit">Edit</option>
                 <option value="squash">Squash</option>
                 <option value="fixup">Fixup</option>
                 <option value="drop">Drop</option>
@@ -83,7 +84,16 @@ function SortableItem({ inst, i, updateAction, moveUp, moveDown, isFirst, isLast
 
             <div className="flex-1 min-w-0">
                 <div className="font-mono text-[10px] text-muted-foreground">{inst.id.substring(0, 7)}</div>
-                <div className="text-xs font-medium truncate">{inst.message.split('\n')[0]}</div>
+                {inst.action === 'reword' ? (
+                    <Textarea
+                        aria-label={`New message for ${inst.id.substring(0, 7)}`}
+                        className="text-xs min-h-14 mt-1"
+                        value={inst.message}
+                        onChange={(e) => updateMessage(i, e.target.value)}
+                    />
+                ) : (
+                    <div className="text-xs font-medium truncate">{inst.message.split('\n')[0]}</div>
+                )}
             </div>
 
             <Button 
@@ -112,10 +122,19 @@ export default function RebaseDialog({ open, onOpenChange, commits, onConfirm, t
     );
 
     const updateAction = (index: number, action: RebaseAction) => {
-        const newInstructions = [...instructions];
-        newInstructions[index].action = action;
-        setInstructions(newInstructions);
+        setInstructions((items) => items.map((item, i) => i !== index ? item : {
+            ...item,
+            action,
+            // Only a reword may carry an edited message.
+            message: action === 'reword' ? item.message : commits.find(c => c.id === item.id)?.message ?? item.message,
+        }));
     };
+
+    const updateMessage = (index: number, message: string) => {
+        setInstructions((items) => items.map((item, i) => i === index ? { ...item, message } : item));
+    };
+
+    const hasEmptyMessage = instructions.some(i => i.action === 'reword' && !i.message.trim());
 
     const moveUp = (index: number) => {
         if (index === 0) return;
@@ -135,9 +154,9 @@ export default function RebaseDialog({ open, onOpenChange, commits, onConfirm, t
         });
     };
 
-    const handleDragEnd = (event: any) => {
+    const handleDragEnd = (event: DragEndEvent) => {
         const { active, over } = event;
-        if (active.id !== over.id) {
+        if (over && active.id !== over.id) {
             setInstructions((items) => {
                 const oldIndex = items.findIndex((i) => i.id === active.id);
                 const newIndex = items.findIndex((i) => i.id === over.id);
@@ -167,6 +186,7 @@ export default function RebaseDialog({ open, onOpenChange, commits, onConfirm, t
                                         inst={inst} 
                                         i={i} 
                                         updateAction={updateAction} 
+                                        updateMessage={updateMessage}
                                         moveUp={moveUp} 
                                         moveDown={moveDown}
                                         isFirst={i === 0}
@@ -180,7 +200,7 @@ export default function RebaseDialog({ open, onOpenChange, commits, onConfirm, t
 
                 <DialogFooter className="mt-4">
                     <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-                    <Button onClick={() => onConfirm(instructions)}>Start Rebase</Button>
+                    <Button onClick={() => onConfirm(instructions)} disabled={hasEmptyMessage}>Start Rebase</Button>
                 </DialogFooter>
             </DialogContent>
         </Dialog>

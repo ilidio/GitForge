@@ -76,6 +76,24 @@ jobs:
       - name: Run Backend Tests
         run: dotnet test GitForge.sln --verbosity normal
 
+      # node-pty ships prebuilt Node-API binaries for macOS and Windows (x64, arm64).
+      # Linux only has the one npm install compiled for the runner's own arch.
+      - name: Cross-compile node-pty (Linux arm64)
+        if: matrix.target == 'linux' && matrix.arch == 'arm64'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-aarch64-linux-gnu
+          cd gitforge-client/node_modules/node-pty
+          CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ npx --yes node-gyp@11 rebuild --arch=arm64
+
+      # No prebuilt 32-bit binary; without it the app runs but the terminal does not.
+      - name: Compile node-pty (Windows ia32)
+        if: matrix.target == 'win' && matrix.arch == 'ia32'
+        continue-on-error: true
+        working-directory: gitforge-client/node_modules/node-pty
+        run: npx --yes node-gyp@11 rebuild --arch=ia32
+
       - name: Build .NET Server Sidecar
         shell: bash
         run: |
@@ -100,9 +118,26 @@ jobs:
           if [[ "${{ github.event_name }}" == "release" || "${{ github.ref }}" == refs/tags/* ]]; then
             PUBLISH_FLAG="always"
           fi
+          # Sign only when the secrets exist: electron-builder rejects empty values.
+          if [[ "${{ matrix.target }}" == "mac" && -n "$MAC_CSC_LINK" ]]; then
+            export CSC_LINK="$MAC_CSC_LINK" CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD"
+            if [[ -n "$MAC_APPLE_ID" && -n "$MAC_APPLE_PASSWORD" && -n "$MAC_APPLE_TEAM_ID" ]]; then
+              export APPLE_ID="$MAC_APPLE_ID" APPLE_APP_SPECIFIC_PASSWORD="$MAC_APPLE_PASSWORD" APPLE_TEAM_ID="$MAC_APPLE_TEAM_ID"
+            fi
+          elif [[ "${{ matrix.target }}" == "win" && -n "$WINDOWS_CSC_LINK" ]]; then
+            export WIN_CSC_LINK="$WINDOWS_CSC_LINK" WIN_CSC_KEY_PASSWORD="$WINDOWS_CSC_KEY_PASSWORD"
+          fi
+
           npx electron-builder --${{ matrix.target }} --${{ matrix.arch }} --publish $PUBLISH_FLAG
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          MAC_APPLE_ID: ${{ secrets.APPLE_ID }}
+          MAC_APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          MAC_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WINDOWS_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WINDOWS_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v7

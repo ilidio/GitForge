@@ -1,14 +1,27 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { getConfig, setConfig } from '@/lib/electron';
-import { createBranch, checkout, merge, deleteBranch } from '@/lib/api'; // Standard git ops
-import { Loader2, GitBranch, Play, CheckCircle } from 'lucide-react';
+import { createBranch, checkout, finishGitFlow, ApiError, type GitFlowFinish } from '@/lib/api';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Loader2, GitBranch, Play } from 'lucide-react';
+
+// Narrow unknown errors to a printable message
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function parseConflict(body: string): { message: string; conflicts: string[] } | null {
+    try {
+        const parsed = JSON.parse(body);
+        return Array.isArray(parsed.conflicts) ? parsed : null;
+    } catch {
+        return null; // other 409s are plain text
+    }
+}
 
 interface GitFlowDialogProps {
     open: boolean;
@@ -37,6 +50,7 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
         if (open && repoPath) {
             checkInit();
         }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load-on-open effect; adding the loader fn would re-run on every render
     }, [open, repoPath]);
 
     const checkInit = async () => {
@@ -49,10 +63,16 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
             
             if (hasMaster && hasDevelop) {
                 setIsInitialized(true);
-                // Load prefixes if available
-                const f = lines.find((l: string) => l.startsWith('gitflow.prefix.feature='));
-                if (f) setFeaturePrefix(f.split('=')[1]);
-                // ... others
+                // Use the configured branches and prefixes, not the defaults
+                const load = (key: string, set: (value: string) => void) => {
+                    const line = lines.find((l: string) => l.startsWith(`${key}=`));
+                    if (line) set(line.slice(key.length + 1).trim());
+                };
+                load('gitflow.branch.master', setMasterBranch);
+                load('gitflow.branch.develop', setDevelopBranch);
+                load('gitflow.prefix.feature', setFeaturePrefix);
+                load('gitflow.prefix.release', setReleasePrefix);
+                load('gitflow.prefix.hotfix', setHotfixPrefix);
             } else {
                 setIsInitialized(false);
             }
@@ -78,39 +98,77 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
             
             setIsInitialized(true);
             onRefresh();
-        } catch (e) {
+        } catch {
             alert('Failed to initialize Git Flow');
         } finally {
             setLoading(false);
         }
     };
 
-    const startFeature = async () => {
-        if (!featureName) return;
+    const startBranch = async (base: string, name: string, reset: () => void) => {
         setLoading(true);
         try {
-            // Checkout develop
-            await checkout(repoPath, developBranch);
-            // Create feature branch
-            await createBranch(repoPath, `${featurePrefix}${featureName}`);
-            setFeatureName('');
+            await checkout(repoPath, base);
+            await createBranch(repoPath, name);
+            await checkout(repoPath, name);
+            reset();
             onOpenChange(false);
-            onRefresh();
-        } catch (e: any) {
-            alert(e.message);
+        } catch (e) {
+            alert(errMsg(e));
         } finally {
             setLoading(false);
+            onRefresh(); // the first checkout may have succeeded even if a later step failed
         }
     };
 
-    const finishFeature = async () => {
-        // Assume we are on the feature branch or ask user?
-        // For simplicity, ask user for name or assume current branch if it matches prefix
-        // Let's just implement "Start" for now, standard git flow finish is complex (merge --no-ff, delete)
-        alert("Finish Feature: Please manually merge into develop and delete the branch.");
+    const [keepBranch, setKeepBranch] = useState(false);
+    const [tagMessage, setTagMessage] = useState('');
+
+    // A conflict leaves the merge for the user to resolve and commit; running
+    // finish again with the same name completes the remaining steps.
+    const finish = async (type: GitFlowFinish['type'], name: string, reset: () => void) => {
+        setLoading(true);
+        try {
+            const result = await finishGitFlow({
+                repoPath, type, name, keepBranch,
+                tagMessage: type !== 'feature' && tagMessage ? tagMessage : undefined,
+            });
+            reset();
+            setTagMessage('');
+            onOpenChange(false);
+            alert(`Finished ${result.branch}${result.tag ? ` (tag ${result.tag})` : ''}.`);
+        } catch (e) {
+            const conflict = e instanceof ApiError && e.status === 409 ? parseConflict(e.message) : null;
+            if (conflict) {
+                onOpenChange(false);
+                alert(`${conflict.message}\n\nConflicts:\n${conflict.conflicts.join('\n')}`);
+            } else {
+                alert(errMsg(e));
+            }
+        } finally {
+            setLoading(false);
+            onRefresh();
+        }
     };
-    
-    // ... Implement startRelease, startHotfix similarly
+
+    const finishControls = (type: GitFlowFinish['type'], name: string, reset: () => void) => (
+        <div className="space-y-2 border-t pt-3">
+            {type !== 'feature' && (
+                <Input value={tagMessage} onChange={e => setTagMessage(e.target.value)} placeholder="Tag message (optional)" />
+            )}
+            <div className="flex items-center gap-2">
+                <Checkbox id={`keep-${type}`} checked={keepBranch} onCheckedChange={c => setKeepBranch(!!c)} />
+                <label htmlFor={`keep-${type}`} className="text-xs">Keep the branch</label>
+            </div>
+            <Button variant="outline" className="w-full capitalize" onClick={() => finish(type, name, reset)} disabled={!name}>
+                Finish {type}
+            </Button>
+        </div>
+    );
+
+    const startFeature = () => {
+        if (featureName) startBranch(developBranch, `${featurePrefix}${featureName}`, () => setFeatureName(''));
+    };
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
@@ -175,6 +233,7 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
                             <p className="text-xs text-muted-foreground text-center">
                                 Creates a new branch from <strong>{developBranch}</strong>.
                             </p>
+                            {finishControls('feature', featureName, () => setFeatureName(''))}
                         </TabsContent>
                         
                         {/* Similar tabs for Release (from develop) and Hotfix (from master) */}
@@ -186,21 +245,15 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
                                     <Input value={releaseName} onChange={e => setReleaseName(e.target.value)} placeholder="1.0.0" />
                                 </div>
                             </div>
-                            <Button className="w-full" onClick={async () => {
-                                 if (!releaseName) return;
-                                 setLoading(true);
-                                 try {
-                                     await checkout(repoPath, developBranch);
-                                     await createBranch(repoPath, `${releasePrefix}${releaseName}`);
-                                     onOpenChange(false);
-                                     onRefresh();
-                                 } catch(e:any) { alert(e.message); } finally { setLoading(false); }
+                            <Button className="w-full" onClick={() => {
+                                if (releaseName) startBranch(developBranch, `${releasePrefix}${releaseName}`, () => setReleaseName(''));
                             }} disabled={!releaseName}>
                                 <Play className="w-4 h-4 mr-2" /> Start Release
                             </Button>
                              <p className="text-xs text-muted-foreground text-center">
                                 Creates a new branch from <strong>{developBranch}</strong>.
                             </p>
+                            {finishControls('release', releaseName, () => setReleaseName(''))}
                         </TabsContent>
 
                         <TabsContent value="hotfix" className="space-y-4 py-4">
@@ -211,21 +264,15 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
                                     <Input value={hotfixName} onChange={e => setHotfixName(e.target.value)} placeholder="1.0.1" />
                                 </div>
                             </div>
-                            <Button className="w-full" onClick={async () => {
-                                 if (!hotfixName) return;
-                                 setLoading(true);
-                                 try {
-                                     await checkout(repoPath, masterBranch);
-                                     await createBranch(repoPath, `${hotfixPrefix}${hotfixName}`);
-                                     onOpenChange(false);
-                                     onRefresh();
-                                 } catch(e:any) { alert(e.message); } finally { setLoading(false); }
+                            <Button className="w-full" onClick={() => {
+                                if (hotfixName) startBranch(masterBranch, `${hotfixPrefix}${hotfixName}`, () => setHotfixName(''));
                             }} disabled={!hotfixName}>
                                 <Play className="w-4 h-4 mr-2" /> Start Hotfix
                             </Button>
                              <p className="text-xs text-muted-foreground text-center">
                                 Creates a new branch from <strong>{masterBranch}</strong>.
                             </p>
+                            {finishControls('hotfix', hotfixName, () => setHotfixName(''))}
                         </TabsContent>
                     </Tabs>
                 )}

@@ -1,10 +1,14 @@
 import React, { useState } from 'react';
+import { getBridge } from '@/lib/bridge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { cloneRepo } from '@/lib/electron';
 import { Loader2 } from 'lucide-react';
+
+// Narrow unknown errors to a printable message
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 interface CloneDialogProps {
     open: boolean;
@@ -28,19 +32,18 @@ export default function CloneDialog({ open, onOpenChange, onCloneComplete }: Clo
             onOpenChange(false);
             setUrl('');
             setDestination('');
-        } catch (err: any) {
+        } catch (err) {
             console.error(err);
-            setError(err.message || 'Failed to clone repository');
+            setError(errMsg(err) || 'Failed to clone repository');
         } finally {
             setLoading(false);
         }
     };
 
     const handleBrowseDestination = async () => {
-        // Use window.require to bypass the bundler and access Electron at runtime
-        if (typeof window !== 'undefined' && (window as any).require) {
-            const { ipcRenderer } = (window as any).require('electron');
-            const result = await ipcRenderer.invoke('dialog:openDirectory');
+        const bridge = getBridge();
+        if (bridge) {
+            const result = await bridge.invoke<{ canceled: boolean; filePaths: string[] }>('dialog:openDirectory');
             if (result && !result.canceled && result.filePaths.length > 0) {
                 // The user selects the PARENT directory usually, but here we want the full path?
                 // Or we can let them select a folder and we append the repo name.

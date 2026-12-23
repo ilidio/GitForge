@@ -1,11 +1,10 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { GitPullRequest, GitMerge, ExternalLink, RefreshCw } from 'lucide-react';
+import { GitPullRequest, ExternalLink, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { getConfig, setConfig } from '@/lib/electron';
-import { checkout } from '@/lib/api';
+import { getConfig } from '@/lib/electron';
 import SidebarSection from '@/components/SidebarSection';
 
 interface PR {
@@ -33,6 +32,7 @@ export default function SidebarPRSection({ repoPath, onCheckout }: SidebarPRSect
         if (repoPath) {
             loadConfig();
         }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load-on-open effect; adding the loader fn would re-run on every render
     }, [repoPath]);
 
     const loadConfig = async () => {
@@ -71,7 +71,7 @@ export default function SidebarPRSection({ repoPath, onCheckout }: SidebarPRSect
             
             if (!owner || !repo) throw new Error("Could not parse repo URL");
 
-            const headers: any = { 'Accept': 'application/vnd.github.v3+json' };
+            const headers: Record<string, string> = { 'Accept': 'application/vnd.github.v3+json' };
             if (token) headers['Authorization'] = `token ${token}`;
 
             const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls`, { headers });
@@ -86,7 +86,7 @@ export default function SidebarPRSection({ repoPath, onCheckout }: SidebarPRSect
                         const statusData = await statusRes.json();
                         return { ...pr, status: statusData.state };
                     }
-                } catch (e) {}
+                } catch {}
                 return pr;
             }));
 

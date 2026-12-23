@@ -23,7 +23,7 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
     const [pathB, setPathB] = useState('');
     const [refB, setRefB] = useState('');
     const [loading, setLoading] = useState(false);
-    const [diffData, setDiffData] = useState<any>(null);
+    const [diffData, setDiffData] = useState<{ original: string; modified: string } | null>(null);
     const [files, setFiles] = useState<string[]>([]);
     const [pickingFile, setPickingFile] = useState<'A' | 'B' | null>(null);
 
@@ -34,6 +34,7 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
         } else {
             setDiffData(null);
         }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load-on-open effect; adding the loader fn would re-run on every render
     }, [open, initialFileA]);
 
     const loadFiles = async () => {
@@ -50,7 +51,7 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
         setLoading(true);
         try {
             const data = await compareFiles(repoPath, pathA, refA || null, pathB, refB || null);
-            setDiffData(data);
+            setDiffData(data as unknown as { original: string; modified: string });
         } catch (e) {
             console.error(e);
         } finally {

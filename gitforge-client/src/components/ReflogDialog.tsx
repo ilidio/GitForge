@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { getReflog, checkout, reset } from '@/lib/electron';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
@@ -16,7 +15,7 @@ interface ReflogDialogProps {
 }
 
 export default function ReflogDialog({ open, onOpenChange, repoPath, onActionComplete }: ReflogDialogProps) {
-    const [entries, setEntries] = useState<any[]>([]);
+    const [entries, setEntries] = useState<{ id: string; ref: string; message: string }[]>([]);
     const [loading, setLoading] = useState(false);
     const [actionLoading, setActionLoading] = useState(false);
 
@@ -24,6 +23,7 @@ export default function ReflogDialog({ open, onOpenChange, repoPath, onActionCom
         if (open && repoPath) {
             loadReflog();
         }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load-on-open effect; adding the loader fn would re-run on every render
     }, [open, repoPath]);
 
     const loadReflog = async () => {
@@ -36,7 +36,7 @@ export default function ReflogDialog({ open, onOpenChange, repoPath, onActionCom
                 return {
                     id: parts[0],
                     ref: parts[1],
-                    message: parts[2]
+                    message: parts.slice(2).join('|')
                 };
             });
             setEntries(parsed);
@@ -53,7 +53,7 @@ export default function ReflogDialog({ open, onOpenChange, repoPath, onActionCom
             await checkout(repoPath, id);
             onActionComplete();
             onOpenChange(false);
-        } catch(e) {
+        } catch {
             alert('Failed to checkout');
         } finally {
             setActionLoading(false);
@@ -67,7 +67,7 @@ export default function ReflogDialog({ open, onOpenChange, repoPath, onActionCom
             await reset(repoPath, id, 'hard');
             onActionComplete();
             onOpenChange(false);
-        } catch(e) {
+        } catch {
             alert('Failed to reset');
         } finally {
             setActionLoading(false);
@@ -98,10 +98,10 @@ export default function ReflogDialog({ open, onOpenChange, repoPath, onActionCom
                                         </div>
                                     </ContextMenuTrigger>
                                     <ContextMenuContent>
-                                        <ContextMenuItem onClick={() => handleCheckout(entry.id)}>
+                                        <ContextMenuItem disabled={actionLoading} onClick={() => handleCheckout(entry.id)}>
                                             <ArrowRight className="w-3 h-3 mr-2" /> Checkout
                                         </ContextMenuItem>
-                                        <ContextMenuItem onClick={() => handleReset(entry.id)}>
+                                        <ContextMenuItem disabled={actionLoading} onClick={() => handleReset(entry.id)}>
                                             <RotateCcw className="w-3 h-3 mr-2" /> Hard Reset to Here
                                         </ContextMenuItem>
                                         <ContextMenuItem onClick={() => navigator.clipboard.writeText(entry.id)}>

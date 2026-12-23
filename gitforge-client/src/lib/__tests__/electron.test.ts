@@ -2,15 +2,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as electron from '../electron';
 
 describe('electron lib wrappers', () => {
-type ElectronWindow = Window & { require: (module: string) => { ipcRenderer: ReturnType<typeof vi.fn> & { invoke: ReturnType<typeof vi.fn> } } };
-  const ipcRenderer = (window as ElectronWindow).require('electron').ipcRenderer;
+  const ipcRenderer = (window as unknown as { gitforge: { invoke: ReturnType<typeof vi.fn> } }).gitforge;
 
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   it('getLog invokes git:log and parses output', async () => {
-    ipcRenderer.invoke.mockResolvedValue('SHA1|Author1|Date1|Msg1|G\nSHA2|Author2|Date2|Msg2|N');
+    ipcRenderer.invoke.mockResolvedValue('SHA1\x1fAuthor1\x1fDate1\x1fa | b\x1fG\nSHA2\x1fAuthor2\x1fDate2\x1fMsg2\x1fN');
     
     const log = await electron.getLog('/path', 10);
     
@@ -20,14 +19,14 @@ type ElectronWindow = Window & { require: (module: string) => { ipcRenderer: Ret
       id: 'SHA1',
       author: 'Author1',
       timestamp: 'Date1',
-      message: 'Msg1',
+      message: 'a | b',
       signature: 'G'
     });
   });
 
   it('getRepoStatus invokes git:status and branches, then parses porcelain output', async () => {
     // First call: git:status
-    ipcRenderer.invoke.mockResolvedValueOnce('M  staged.txt\n M unstaged.txt\n?? untracked.txt');
+    ipcRenderer.invoke.mockResolvedValueOnce('M  staged.txt\0 M unstaged.txt\0?? untracked.txt\0R  novo ação.txt\0old.txt\0');
     // Second call: git:branches (via getBranches)
     ipcRenderer.invoke.mockResolvedValueOnce('SHA1|refs/heads/master|*');
     
@@ -35,7 +34,8 @@ type ElectronWindow = Window & { require: (module: string) => { ipcRenderer: Ret
     
     expect(ipcRenderer.invoke).toHaveBeenCalledWith('git:status', '/path');
     expect(status.head).toBe('master');
-    expect(status.files).toHaveLength(3);
+    expect(status.files).toHaveLength(4);
+    expect(status.files[3]).toMatchObject({ path: 'novo ação.txt', oldPath: 'old.txt', status: 'Staged' });
     expect(status.files[0]).toMatchObject({ path: 'staged.txt', status: 'Staged' });
     expect(status.files[1]).toMatchObject({ path: 'unstaged.txt', status: 'Unstaged' });
     expect(status.files[2]).toMatchObject({ path: 'untracked.txt', status: 'Untracked' });

@@ -6,7 +6,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { getConfig, setConfig, getRemotes, addRemote, removeRemote } from '@/lib/electron';
-import { Trash, Plus, Save, Loader2, User, GitFork, Wrench, Settings as SettingsIcon, Sparkles } from 'lucide-react';
+import GitHubAuthPanel from '@/components/GitHubAuthPanel';
+import SshKeysPanel from '@/components/SshKeysPanel';
+import LfsPanel from '@/components/LfsPanel';
+import { Trash, Plus, Save, Loader2, User, GitFork, Wrench, Settings as SettingsIcon, Sparkles, KeyRound, HardDrive } from 'lucide-react';
 
 interface SettingsDialogProps {
     open: boolean;
@@ -19,6 +22,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
     const [userName, setUserName] = useState('');
     const [userEmail, setUserEmail] = useState('');
     const [githubToken, setGithubToken] = useState('');
+    const [tokenHost, setTokenHost] = useState('');
     const [remotes, setRemotes] = useState<string[]>([]);
     const [loading, setLoading] = useState(false);
     const [newRemoteName, setNewRemoteName] = useState('');
@@ -46,6 +50,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
             let name = '';
             let email = '';
             let token = '';
+            let host = '';
             let tool = '';
             let color = 'auto';
             let excludes = '';
@@ -54,6 +59,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
                 if (line.startsWith('user.name=')) name = line.substring(10);
                 if (line.startsWith('user.email=')) email = line.substring(11);
                 if (line.startsWith('github.token=')) token = line.substring(13);
+                if (line.startsWith('github.tokenhost=')) host = line.substring(17);
                 if (line.startsWith('diff.tool=')) tool = line.substring(10);
                 if (line.startsWith('color.ui=')) color = line.substring(9);
                 if (line.startsWith('core.excludesfile=')) excludes = line.substring(18);
@@ -61,6 +67,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
             setUserName(name);
             setUserEmail(email);
             setGithubToken(token);
+            setTokenHost(host);
             setDiffTool(tool);
             setColorUi(color);
             setExcludesFile(excludes);
@@ -83,6 +90,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
 
     useEffect(() => {
         loadSettings();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load-on-open effect; adding the loader fn would re-run on every render
     }, [open, repoPath]);
 
     const handleSaveUser = async () => {
@@ -90,8 +98,9 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
             await setConfig(repoPath, 'user.name', userName);
             await setConfig(repoPath, 'user.email', userEmail);
             await setConfig(repoPath, 'github.token', githubToken);
+            await setConfig(repoPath, 'github.tokenhost', tokenHost.trim());
             alert('User config saved!');
-        } catch (e) {
+        } catch {
             alert('Failed to save config');
         }
     };
@@ -101,7 +110,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
            await setConfig(repoPath, 'color.ui', colorUi);
            if (excludesFile) await setConfig(repoPath, 'core.excludesfile', excludesFile);
            alert('Core config saved!');
-        } catch(e) {
+        } catch {
             alert('Failed to save core config');
         }
     };
@@ -130,7 +139,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
                 await setConfig(repoPath, 'diff.tool', tool);
             }
             alert(`Diff tool set to ${tool}`);
-        } catch (e) {
+        } catch {
             alert('Failed to save tool config');
         }
     };
@@ -142,7 +151,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
             setNewRemoteName('');
             setNewRemoteUrl('');
             loadSettings();
-        } catch (e) {
+        } catch {
             alert('Failed to add remote');
         }
     };
@@ -153,14 +162,14 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
         try {
             await removeRemote(repoPath, name);
             loadSettings();
-        } catch (e) {
+        } catch {
             alert('Failed to remove remote');
         }
     };
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className={`max-w-2xl ${theme === 'dark' ? 'dark' : ''}`}>
+            <DialogContent className={`sm:max-w-4xl max-h-[85vh] overflow-y-auto ${theme === 'dark' ? 'dark' : ''}`}>
                 <DialogHeader>
                     <DialogTitle>Repository Settings</DialogTitle>
                     <DialogDescription>Configure user identity, remotes, and AI assistant.</DialogDescription>
@@ -170,12 +179,14 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
                     <div className="flex justify-center py-8"><Loader2 className="animate-spin" /></div>
                 ) : (
                     <Tabs defaultValue="user" className="w-full h-full flex flex-col">
-                        <TabsList className="grid w-full grid-cols-5 mb-4">
+                        <TabsList className="grid w-full grid-cols-7 mb-4">
                             <TabsTrigger value="user"><User className="w-4 h-4 mr-2" /> Identity</TabsTrigger>
                             <TabsTrigger value="remotes"><GitFork className="w-4 h-4 mr-2" /> Remotes</TabsTrigger>
                             <TabsTrigger value="core"><SettingsIcon className="w-4 h-4 mr-2" /> Core</TabsTrigger>
                             <TabsTrigger value="tools"><Wrench className="w-4 h-4 mr-2" /> Tools</TabsTrigger>
                             <TabsTrigger value="ai"><Sparkles className="w-4 h-4 mr-2" /> AI</TabsTrigger>
+                            <TabsTrigger value="access"><KeyRound className="w-4 h-4 mr-2" /> Access</TabsTrigger>
+                            <TabsTrigger value="lfs"><HardDrive className="w-4 h-4 mr-2" /> LFS</TabsTrigger>
                         </TabsList>
 
                         <div className="flex-1 overflow-auto">
@@ -190,14 +201,22 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
                                     <Input value={userEmail} onChange={e => setUserEmail(e.target.value)} className="col-span-3" />
                                 </div>
                                 <div className="grid grid-cols-4 items-center gap-4">
-                                    <Label className="text-right">GitHub Token</Label>
-                                    <Input 
-                                        type="password" 
-                                        value={githubToken} 
-                                        onChange={e => setGithubToken(e.target.value)} 
-                                        className="col-span-3" 
-                                        placeholder="ghp_..." 
-                                    />
+                                    <Label className="text-right">Access Token</Label>
+                                    <div className="col-span-3 space-y-1">
+                                        <Input
+                                            type="password"
+                                            value={githubToken}
+                                            onChange={e => setGithubToken(e.target.value)}
+                                            placeholder="ghp_..."
+                                        />
+                                        <p className="text-[10px] text-muted-foreground">
+                                            Personal access token used for CI status badges and to authenticate fetch, pull and push over HTTPS.
+                                        </p>
+                                    </div>
+                                </div>
+                                <div className="grid grid-cols-4 items-center gap-4">
+                                    <Label className="text-right">Token Host</Label>
+                                    <Input value={tokenHost} onChange={e => setTokenHost(e.target.value)} className="col-span-3" placeholder="github.com (default)" />
                                 </div>
                                 <div className="flex justify-end pt-2">
                                     <Button size="sm" onClick={handleSaveUser}><Save className="w-4 h-4 mr-2" /> Save Identity</Button>
@@ -298,6 +317,15 @@ export default function SettingsDialog({ open, onOpenChange, repoPath, theme = '
                                 <div className="flex justify-end">
                                     <Button size="sm" onClick={handleSaveAI}><Save className="w-4 h-4 mr-2" /> Save AI Settings</Button>
                                 </div>
+                            </TabsContent>
+
+                            <TabsContent value="access" className="space-y-6 border p-4 rounded-md mt-0">
+                                <GitHubAuthPanel />
+                                <SshKeysPanel />
+                            </TabsContent>
+
+                            <TabsContent value="lfs" className="border p-4 rounded-md mt-0">
+                                <LfsPanel repoPath={repoPath} />
                             </TabsContent>
 
                             <TabsContent value="remotes" className="space-y-4 border p-4 rounded-md mt-0">

@@ -9,9 +9,8 @@ import {
 } from "@/components/ui/popover"
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { FileText, Save, Trash, Plus } from 'lucide-react';
+import { FileText, Trash, Plus } from 'lucide-react';
 import { ScrollArea } from '@/components/ui/scroll-area';
 
 interface Template {

@@ -7,18 +7,18 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { globalGrep } from '@/lib/electron';
-import { Search, Loader2, Calendar, User, Hash, Folder } from 'lucide-react';
+import { Search, Loader2, Calendar, Folder } from 'lucide-react';
 
 interface GlobalGrepDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     repoPaths: string[];
-    onCommitSelect: (repoPath: string, commit: any) => void;
+    onCommitSelect: (repoPath: string, commit: { id: string; author: string; date?: string; message: string }) => void;
 }
 
 export default function GlobalGrepDialog({ open, onOpenChange, repoPaths, onCommitSelect }: GlobalGrepDialogProps) {
     const [pattern, setPattern] = useState('');
-    const [results, setResults] = useState<any[]>([]);
+    const [results, setResults] = useState<{ repoPath: string; id: string; author: string; date: string; message: string }[]>([]);
     const [loading, setLoading] = useState(false);
 
     const handleSearch = async () => {
@@ -26,7 +26,7 @@ export default function GlobalGrepDialog({ open, onOpenChange, repoPaths, onComm
         setLoading(true);
         try {
             const data = await globalGrep(repoPaths, pattern);
-            setResults(data);
+            setResults(data as { repoPath: string; id: string; author: string; date: string; message: string }[]);
         } catch (e) {
             console.error(e);
         } finally {

@@ -101,11 +101,11 @@ export default function RepoInsightsDialog({ open, onOpenChange, repoPath }: Rep
                                 <div className="flex flex-wrap gap-1">
                                     {/* Simplified Heatmap-like view */}
                                     {Object.entries(
-                                        stats.activity.split('\n').reduce((acc: any, date: string) => {
+                                        stats.activity.split('\n').reduce((acc: Record<string, number>, date: string) => {
                                             acc[date] = (acc[date] || 0) + 1;
                                             return acc;
                                         }, {})
-                                    ).sort().reverse().slice(0, 30).map(([date, count]: any) => (
+                                    ).sort().reverse().slice(0, 30).map(([date, count]) => (
                                         <div key={date} className="p-2 border rounded text-center min-w-[80px]">
                                             <div className="text-[10px] text-muted-foreground">{date}</div>
                                             <div className="text-lg font-bold">{count}</div>

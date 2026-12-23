@@ -2,7 +2,6 @@
 
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Button } from '@/components/ui/button';
 import { useState, useEffect, useCallback } from 'react';
 import { getFileHistory } from '@/lib/electron';
 import { Loader2, History } from 'lucide-react';
@@ -31,7 +30,8 @@ export default function FileHistoryDialog({ open, onOpenChange, repoPath, filePa
         getFileHistory(repoPath, filePath)
             .then(output => {
                 const parsed = output.split('\n').filter((l: string) => l).map((line: string) => {
-                    const [id, author, date, message] = line.split('|');
+                    const [id, author, date, ...subject] = line.split('|');
+                    const message = subject.join('|');
                     return { id, author, date, message };
                 });
                 setCommits(parsed);

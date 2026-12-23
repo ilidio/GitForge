@@ -25,3 +25,5 @@ jobs:
       run: dotnet build GitForge.sln --no-restore
     - name: Test
       run: dotnet test GitForge.sln --no-build --verbosity normal
+    - name: Smoke test published sidecar
+      run: ./scripts/smoke-sidecar.sh linux-x64

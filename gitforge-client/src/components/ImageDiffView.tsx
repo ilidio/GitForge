@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { Slider } from '@/components/ui/slider';
 import { Button } from '@/components/ui/button';
-import { Eye, Columns, Layers } from 'lucide-react';
+import { Columns, Layers } from 'lucide-react';
 
 interface ImageDiffViewProps {
     originalUrl: string;

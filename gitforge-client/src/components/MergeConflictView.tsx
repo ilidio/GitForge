@@ -2,8 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
-import { Loader2, Check, X } from 'lucide-react';
-import { DiffEditor, loader } from '@monaco-editor/react';
+import { Loader2, Check } from 'lucide-react';
 import { writeFile } from '@/lib/electron';
 
 interface MergeConflictViewProps {

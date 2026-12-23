@@ -8,6 +8,9 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Loader2, Calendar, Sparkles, Copy, Check } from 'lucide-react';
 import { getCommitsForDate, generateDailyBrief, getConfig } from '@/lib/electron';
 
+// Narrow unknown errors to a printable message
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 interface DailyBriefDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -60,8 +63,8 @@ export default function DailyBriefDialog({ open, onOpenChange, repoPath }: Daily
 
             const summary = await generateDailyBrief(commits, apiKey, endpoint, model, language);
             setBrief(summary);
-        } catch (e: any) {
-            setError(e.message || 'Failed to generate briefing');
+        } catch (e) {
+            setError(errMsg(e) || 'Failed to generate briefing');
         } finally {
             setLoading(false);
         }
