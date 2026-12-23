@@ -189,7 +189,7 @@ export async function getReflog(repoPath: string, limit = 20): Promise<string> {
     return ipcRenderer.invoke<string>('git:reflog', { repoPath, limit });
 }
 
-export async function reset(repoPath: string, target: string, mode: 'soft' | 'mixed' | 'hard' = 'mixed'): Promise<string> {
+export async function reset(repoPath: string, target: string, mode: 'soft' | 'mixed' | 'keep' | 'hard' = 'mixed'): Promise<string> {
     if (!ipcRenderer) throw new Error("Not in Electron environment");
     return ipcRenderer.invoke<string>('git:reset', { repoPath, target, mode });
 }

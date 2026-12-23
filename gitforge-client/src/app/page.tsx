@@ -9,6 +9,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
 import { commitChanges, getCommitChanges, getCommitFileDiff, merge, cherryPick, createBranch, fetchRepo, pullRepo, pushRepo, getStashes, stashChanges, popStash, dropStash, undoLastCommit, startInteractiveRebase, continueRebase } from '@/lib/api';
 import { checkout, getTags, createTag, deleteTag, appendFile, getBlamePorcelain, getReflog, reset, openDifftool, restoreAll, getCustomGraph, initRepo, getDiffFile, dropStashElectron, gitRm, bisectStart, bisectReset, bisectGood, bisectBad, revertCommit, gitArchive, gitGc, gitMv, generateAICommitMessage, reviewChanges, getLog, stashPush, getDiffDetails, fetchCommitStatus, getConfig, getFileContentBinary, stageFile, unstageFile, getRepoStatus, getBranches, discardPath, discardUnstaged, getCommitChangesElectron, getCommitFileDiffElectron } from '@/lib/electron';
+import { planUndo } from '@/lib/undo';
 import DiffView from '@/components/DiffView';
 import InternalDiffView from '@/components/InternalDiffView';
 import PatchView from '@/components/PatchView';
@@ -1144,20 +1145,18 @@ function isImage(path: string) {
   const handleMagicUndo = async () => {
       setActionLoading(true);
       try {
-          const reflog = await getReflog(repoPath, 2);
-          const entries = reflog.split('\n');
-          // entries[0] is HEAD@{0} (current), entries[1] is HEAD@{1} (previous)
-          if (entries.length < 2) {
-              alert("Nothing to undo.");
+          const plan = planUndo(await getReflog(repoPath, 2));
+          if (plan.kind === 'none') {
+              alert(plan.message);
               return;
           }
-          const prev = entries[1].split('|');
-          const sha = prev[0];
-          const action = prev[2];
+          if (!confirm(plan.message)) return;
 
-          if (!confirm(`Undo last action ("${action}")? This will HARD reset to ${sha}.`)) return;
-
-          await reset(repoPath, sha, 'hard');
+          if (plan.kind === 'checkout') {
+              await checkout(repoPath, plan.target);
+          } else {
+              await reset(repoPath, plan.target, plan.mode);
+          }
           await loadRepo(historyLimit);
       } catch (err) {
           setError(errMsg(err));
