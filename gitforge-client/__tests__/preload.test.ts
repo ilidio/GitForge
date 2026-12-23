@@ -24,6 +24,7 @@ describe('preload bridge', () => {
     it('allows every channel main.js serves and nothing else', () => {
         const { bridge, ipcRenderer } = loadPreload();
         const main = read('main.js');
+        // terminal-window.js channels belong to the terminal window's own preload
         const channels = (method: string) =>
             [...main.matchAll(new RegExp(`ipcMain\\.${method}\\('([^']+)'`, 'g'))].map(match => match[1]);
 
@@ -33,6 +34,8 @@ describe('preload bridge', () => {
 
         expect(() => bridge.invoke('shell:exec')).toThrow();
         expect(() => bridge.send('git:reset')).toThrow();
+        expect(() => bridge.send('terminal:input')).toThrow();
+        expect(() => bridge.send('terminal:start')).toThrow();
         expect(() => bridge.on('other', () => {})).toThrow();
         expect(ipcRenderer.invoke).toHaveBeenCalledTimes(channels('handle').length);
     });

@@ -54,6 +54,18 @@ The `build.yml` workflow uses `GITHUB_TOKEN` to publish releases. Ensure your re
 
 - **Settings** -> **Actions** -> **General** -> **Workflow permissions** -> Select **Read and write permissions**.
 
-## Code Signing (Recommended for Production)
+## Code Signing
 
-Currently, macOS and Windows builds are **not signed**. For production releases, you should configure code signing in `electron-builder` by providing the necessary certificates as GitHub Secrets and updating the packaging step.
+`build.yml` signs when the secrets below exist (Settings -> Secrets and variables -> Actions). Without them the builds stay unsigned, as before.
+
+| Secret | Used for |
+|---|---|
+| `MAC_CSC_LINK` | Developer ID Application certificate (`.p12`), base64 encoded |
+| `MAC_CSC_KEY_PASSWORD` | Password of that `.p12` |
+| `APPLE_ID` | Apple account used to notarize |
+| `APPLE_APP_SPECIFIC_PASSWORD` | App-specific password of that account |
+| `APPLE_TEAM_ID` | Developer team ID |
+| `WIN_CSC_LINK` | Windows code signing certificate (`.pfx`), base64 encoded |
+| `WIN_CSC_KEY_PASSWORD` | Password of that `.pfx` |
+
+Notarization runs only when the macOS certificate and all three `APPLE_*` secrets are set. The macOS build uses the hardened runtime with `gitforge-client/build-resources/entitlements.mac.plist`, which also applies to the .NET sidecar.

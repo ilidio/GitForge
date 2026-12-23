@@ -90,27 +90,10 @@ export async function fetchCommitStatus(owner: string, repo: string, sha: string
     return ipcRenderer.invoke('github:fetchStatus', { owner, repo, sha, token });
 }
 
-export function spawnTerminal(repoPath: string, cols: number, rows: number, onData: (data: string) => void) {
-    if (!ipcRenderer) return;
-    
-    // Remove previous listeners to avoid dupes if any
-    ipcRenderer.removeAllListeners('terminal:data');
-    ipcRenderer.removeAllListeners('terminal:exit');
-
-    ipcRenderer.send('terminal:spawn', { repoPath, cols, rows });
-    
-    ipcRenderer.on('terminal:data', (_: unknown, ...args: unknown[]) => {
-        onData(args[0] as string);
-    });
-
-    return {
-        write: (data: string) => ipcRenderer!.send('terminal:input', data),
-        resize: (cols: number, rows: number) => ipcRenderer!.send('terminal:resize', { cols, rows }),
-        dispose: () => {
-            ipcRenderer!.removeAllListeners('terminal:data');
-            ipcRenderer!.send('terminal:kill');
-        }
-    };
+/** Opens (or focuses) the terminal window for a repository. */
+export async function openTerminal(repoPath: string): Promise<void> {
+    if (!ipcRenderer) throw new Error("Not in Electron environment");
+    return ipcRenderer.invoke<void>('terminal:open', repoPath);
 }
 
 export async function getTags(repoPath: string): Promise<string> {

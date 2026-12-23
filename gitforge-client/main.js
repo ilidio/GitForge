@@ -5,8 +5,8 @@ const crypto = require('crypto');
 const fs = require('fs');
 const { MAX_BUFFER, runGit, operand, remoteUrl, integer, parseLogCommand, countLines } = require('./git');
 const { unstage, discard, discardUnstaged } = require('./discard');
-const { appendToGitignore, writeConflictedFile } = require('./safe-fs');
-const { createTerminals } = require('./terminal');
+const { appendToGitignore, writeConflictedFile, outsideGitDir } = require('./safe-fs');
+const { createTerminalWindows } = require('./terminal-window');
 const { restrictNavigation } = require('./navigation');
 
 let loadURL;
@@ -27,7 +27,9 @@ app.setName('GitForge');
 let sidecarProcess = null;
 let mainWindow = null;
 
-const terminals = createTerminals();
+const terminals = createTerminalWindows({ BrowserWindow, ipcMain, shell, restrictNavigation });
+// Archive destinations the user picked in the native save dialog.
+const chosenArchives = new Set();
 // A second instance would fight the first one for the sidecar port.
 const hasInstanceLock = app.requestSingleInstanceLock();
 if (!hasInstanceLock) app.quit();
@@ -210,9 +212,10 @@ async function createWindow() {
   const window = mainWindow;
   const contents = window.webContents;
   restrictNavigation(contents, app.isPackaged ? 'app://-' : 'http://localhost:3000', shell);
-  contents.on('destroyed', () => terminals.kill(contents));
   window.on('closed', () => {
-    if (mainWindow === window) mainWindow = null;
+    if (mainWindow !== window) return;
+    mainWindow = null;
+    terminals.closeAll();
   });
 
   if (process.platform === 'darwin') {
@@ -686,13 +689,8 @@ app.whenReady().then(() => {
       return runGit(['ls-files', '-co', '--exclude-standard'], repoPath);
   });
 
-  // Simple terminal shell (no PTY)
-  ipcMain.on('terminal:spawn', (event, { repoPath }) => terminals.spawn(event.sender, repoPath));
-  ipcMain.on('terminal:input', (event, data) => terminals.input(event.sender, data));
-  ipcMain.on('terminal:kill', (event) => terminals.kill(event.sender));
-  ipcMain.on('terminal:resize', () => {
-      // needs a real PTY
-  });
+  // Opens the terminal window; input and output never pass through this renderer
+  ipcMain.handle('terminal:open', (_, repoPath) => terminals.open(repoPath));
 
   ipcMain.handle('github:fetchStatus', async (_, { owner, repo, sha, token }) => {
       // https://api.github.com/repos/OWNER/REPO/commits/REF/status
@@ -835,6 +833,7 @@ app.whenReady().then(() => {
       // We run this in the parent directory of destination, or just use the full command.
       // runGit expects a valid cwd, so run it in the parent directory.
       
+      outsideGitDir(destination);
       const parentDir = path.dirname(destination);
       const dirName = path.basename(destination);
       
@@ -847,6 +846,7 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('git:init', async (_, repoPath) => {
+      outsideGitDir(repoPath);
       const normalizedPath = path.normalize(repoPath);
       // Ensure directory exists
       if (!fs.existsSync(normalizedPath)) {
@@ -923,6 +923,8 @@ app.whenReady().then(() => {
 
   // Archive
   ipcMain.handle('git:archive', async (_, { repoPath, ref, outputPath }) => {
+      if (!chosenArchives.has(outputPath)) throw new Error('Choose the archive destination in the save dialog');
+      outsideGitDir(outputPath);
       return runGit(['archive', '--format=zip', `--output=${outputPath}`, operand(ref, 'ref')], repoPath);
   });
 
@@ -932,6 +934,7 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('git:worktreeAdd', async (_, { repoPath, path: wtPath, branch }) => {
+      outsideGitDir(path.resolve(repoPath, wtPath));
       return runGit(['worktree', 'add', '--', wtPath, operand(branch, 'branch')], repoPath);
   });
 
@@ -954,6 +957,7 @@ app.whenReady().then(() => {
           defaultPath,
           filters: [{ name: 'Zip Files', extensions: ['zip'] }]
       });
+      if (!canceled && filePath) chosenArchives.add(filePath);
       return { canceled, filePath };
   });
 

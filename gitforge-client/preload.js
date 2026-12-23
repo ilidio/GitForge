@@ -15,9 +15,10 @@ const INVOKE = [
   'git:reset', 'git:restoreAll', 'git:revert', 'git:rm', 'git:setConfig', 'git:showBinary',
   'git:stage', 'git:stashDrop', 'git:stashPush', 'git:status', 'git:unstage', 'git:updateSubmodule',
   'git:worktreeAdd', 'git:worktreeList', 'git:worktreeRemove', 'github:fetchStatus', 'sidecar:getToken',
+  'terminal:open',
 ];
-const SEND = ['menu:open-repo', 'terminal:input', 'terminal:kill', 'terminal:resize', 'terminal:spawn'];
-const RECEIVE = ['menu:open-about', 'menu:open-repo', 'menu:open-settings', 'terminal:data', 'terminal:exit'];
+const SEND = ['menu:open-repo'];
+const RECEIVE = ['menu:open-about', 'menu:open-repo', 'menu:open-settings'];
 
 function allow(list, channel) {
   if (!list.includes(channel)) throw new Error(`IPC channel not allowed: ${channel}`);

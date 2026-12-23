@@ -5,6 +5,22 @@ const { runGit } = require('./git');
 
 const insideGitDir = file => file.split(/[\\/]/).some(part => part.toLowerCase() === '.git');
 
+/**
+ * Refuses a destination inside a .git directory (where a file can be a hook git
+ * runs), following symlinks in the part of the path that already exists.
+ */
+function outsideGitDir(destination) {
+  let existing = path.resolve(destination);
+  const missing = [];
+  while (!fs.existsSync(existing) && path.dirname(existing) !== existing) {
+    missing.unshift(path.basename(existing));
+    existing = path.dirname(existing);
+  }
+  if (insideGitDir(path.join(fs.realpathSync(existing), ...missing))) {
+    throw new Error(`Refusing to write to "${destination}"`);
+  }
+}
+
 /** Real location of a file that may not exist yet. */
 function realTarget(filePath) {
   if (!path.isAbsolute(filePath) || insideGitDir(path.normalize(filePath))) {
@@ -39,4 +55,4 @@ async function writeConflictedFile(filePath, content) {
   await fs.promises.writeFile(target, content);
 }
 
-module.exports = { appendToGitignore, writeConflictedFile };
+module.exports = { appendToGitignore, writeConflictedFile, outsideGitDir };

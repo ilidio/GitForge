@@ -8,7 +8,7 @@ import { Separator } from '@/components/ui/separator';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
 import { commitChanges, getCommitChanges, getCommitFileDiff, merge, cherryPick, createBranch, fetchRepo, pullRepo, pushRepo, getStashes, stashChanges, popStash, dropStash, undoLastCommit, startInteractiveRebase, continueRebase, deleteBranch, getOperation, abortOperation, type GitAuth, type OperationStatus } from '@/lib/api';
-import { checkout, getTags, createTag, deleteTag, appendFile, getBlamePorcelain, getReflog, reset, openDifftool, restoreAll, getCustomGraph, initRepo, getDiffFile, dropStashElectron, gitRm, bisectStart, bisectReset, bisectGood, bisectBad, revertCommit, gitArchive, gitGc, gitMv, generateAICommitMessage, reviewChanges, getLog, stashPush, getDiffDetails, fetchCommitStatus, getConfig, getFileContentBinary, stageFile, unstageFile, getRepoStatus, getBranches, discardPath, discardUnstaged, getCommitChangesElectron, getCommitFileDiffElectron } from '@/lib/electron';
+import { checkout, getTags, createTag, deleteTag, appendFile, getBlamePorcelain, getReflog, reset, openDifftool, restoreAll, getCustomGraph, initRepo, getDiffFile, dropStashElectron, gitRm, bisectStart, bisectReset, bisectGood, bisectBad, revertCommit, gitArchive, gitGc, gitMv, generateAICommitMessage, reviewChanges, getLog, stashPush, getDiffDetails, fetchCommitStatus, getConfig, getFileContentBinary, stageFile, unstageFile, getRepoStatus, getBranches, discardPath, discardUnstaged, getCommitChangesElectron, getCommitFileDiffElectron, openTerminal } from '@/lib/electron';
 import { planUndo } from '@/lib/undo';
 import { getBridge } from '@/lib/bridge';
 import { hasConflictMarkers, isConflicted, isStageable, isStaged as isStagedEntry, isUnstaged } from '@/lib/status';
@@ -18,8 +18,6 @@ import InternalDiffView from '@/components/InternalDiffView';
 import PatchView from '@/components/PatchView';
 import HunkView from '@/components/HunkView';
 import ImageDiffView from '@/components/ImageDiffView';
-import dynamic from 'next/dynamic';
-const TerminalPanel = dynamic(() => import('@/components/TerminalPanel'), { ssr: false });
 import FileSearchDialog from '@/components/FileSearchDialog';
 import SidebarSection from '@/components/SidebarSection';
 import FileTree from '@/components/FileTree';
@@ -297,8 +295,6 @@ export default function Home() {
   const [isCompareFilesOpen, setIsCompareFilesOpen] = useState(false);
   const [compareFileA, setCompareFileA] = useState('');
 
-  // Terminal State
-  const [isTerminalOpen, setIsTerminalOpen] = useState(false);
 
   // Graph Views State
   const defaultGraphViews = {
@@ -677,6 +673,11 @@ export default function Home() {
   const handleBranchDragStart = (e: React.DragEvent, branch: BranchInfo) => {
       e.dataTransfer.setData('gitforge/branch', JSON.stringify(branch));
       e.dataTransfer.effectAllowed = 'move';
+  };
+
+  const handleOpenTerminal = () => {
+      if (!repoPath) return;
+      openTerminal(repoPath).catch((err) => setError(errMsg(err)));
   };
 
   const handleTerminalCommitClick = (sha: string) => {
@@ -2533,9 +2534,6 @@ function isImage(path: string) {
                 </div>
              )}
              
-             {isTerminalOpen && (
-                 <TerminalPanel repoPath={repoPath} onClose={() => setIsTerminalOpen(false)} />
-             )}
           </div>
         </div>
       </div>
@@ -2717,7 +2715,7 @@ function isImage(path: string) {
             openStashes: () => setIsStashDialogOpen(true),
             runGc: handleGc,
             openFileSearch: () => setIsFileSearchOpen(true),
-            toggleTerminal: () => setIsTerminalOpen(!isTerminalOpen),
+            toggleTerminal: handleOpenTerminal,
             openDailyBrief: () => setIsDailyBriefOpen(true),
             openCompareFiles: () => {
                 setCompareFileA('');
@@ -2743,7 +2741,8 @@ function isImage(path: string) {
                   variant="ghost" 
                   size="sm" 
                   className="h-6 px-2 text-[10px] hover:bg-primary-foreground/10 text-primary-foreground" 
-                  onClick={() => setIsTerminalOpen(!isTerminalOpen)}
+                  onClick={handleOpenTerminal}
+                  disabled={!repoPath}
               >
                   <Terminal className="h-3 w-3 mr-1" /> Terminal
               </Button>
