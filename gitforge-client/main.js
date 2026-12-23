@@ -11,7 +11,7 @@ const { restrictNavigation } = require('./navigation');
 
 let loadURL;
 
-const WRITABLE_CONFIG = /^(user\.(name|email)|github\.token|color\.ui|core\.excludesfile|gitflow\.(branch|prefix)\.[a-z]+)$/;
+const WRITABLE_CONFIG = /^(user\.(name|email)|github\.(token|tokenhost)|color\.ui|core\.excludesfile|gitflow\.(branch|prefix)\.[a-z]+)$/;
 
 (async () => {
     try {

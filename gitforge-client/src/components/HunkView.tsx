@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Loader2, Plus, Minus, Undo2 } from 'lucide-react';
-import { getHunks, stageHunk, unstageHunk, discardHunk, ApiError, type GitDiffHunk } from '@/lib/api';
+import { getHunks, stageHunk, unstageHunk, discardHunk, applyLines, ApiError, type GitDiffHunk } from '@/lib/api';
 
 interface HunkViewProps {
     repoPath: string;
@@ -20,6 +20,7 @@ function HunkBlock({
     onStage,
     onUnstage,
     onDiscard,
+    onLines,
 }: {
     hunk: GitDiffHunk;
     staged: boolean;
@@ -27,23 +28,32 @@ function HunkBlock({
     onStage: (hunk: GitDiffHunk) => void;
     onUnstage: (hunk: GitDiffHunk) => void;
     onDiscard: (hunk: GitDiffHunk) => void;
+    onLines: (action: 'stage' | 'unstage' | 'discard', hunk: GitDiffHunk, lines: number[]) => void;
 }) {
+    // Indexes into hunk.lines. The block is keyed by hunk id, so a reload resets it.
+    const [selected, setSelected] = useState<number[]>([]);
+    const toggle = (i: number) => setSelected(s => s.includes(i) ? s.filter(x => x !== i) : [...s, i]);
+    const count = selected.length;
+    const what = count ? ` ${count} line${count > 1 ? 's' : ''}` : '';
+    const act = (action: 'stage' | 'unstage' | 'discard', whole: (h: GitDiffHunk) => void) =>
+        count ? onLines(action, hunk, selected) : whole(hunk);
+
     return (
         <div className="border rounded-md overflow-hidden mb-3">
             <div className="flex items-center justify-between bg-muted/50 px-2 py-1 border-b">
                 <span className="font-mono text-[10px] text-muted-foreground truncate">{hunk.header}</span>
                 <div className="flex gap-1">
                     {staged ? (
-                        <Button variant="outline" size="sm" className="h-6 px-2 text-[10px]" disabled={busy} onClick={() => onUnstage(hunk)}>
-                            <Minus className="h-3 w-3 mr-1" /> Unstage
+                        <Button variant="outline" size="sm" className="h-6 px-2 text-[10px]" disabled={busy} onClick={() => act('unstage', onUnstage)}>
+                            <Minus className="h-3 w-3 mr-1" /> Unstage{what}
                         </Button>
                     ) : (
                         <>
-                            <Button variant="outline" size="sm" className="h-6 px-2 text-[10px]" disabled={busy} onClick={() => onStage(hunk)}>
-                                <Plus className="h-3 w-3 mr-1" /> Stage
+                            <Button variant="outline" size="sm" className="h-6 px-2 text-[10px]" disabled={busy} onClick={() => act('stage', onStage)}>
+                                <Plus className="h-3 w-3 mr-1" /> Stage{what}
                             </Button>
-                            <Button variant="outline" size="sm" className="h-6 px-2 text-[10px] text-destructive" disabled={busy} onClick={() => onDiscard(hunk)}>
-                                <Undo2 className="h-3 w-3 mr-1" /> Discard
+                            <Button variant="outline" size="sm" className="h-6 px-2 text-[10px] text-destructive" disabled={busy} onClick={() => act('discard', onDiscard)}>
+                                <Undo2 className="h-3 w-3 mr-1" /> Discard{what}
                             </Button>
                         </>
                     )}
@@ -53,11 +63,26 @@ function HunkBlock({
                 {hunk.lines.map((line, i) => (
                     <div
                         key={i}
+                        {...(line.origin === '+' || line.origin === '-' ? {
+                            role: 'checkbox',
+                            'aria-checked': selected.includes(i),
+                            tabIndex: 0,
+                            title: 'Select this line',
+                            onClick: () => toggle(i),
+                            onKeyDown: (e: React.KeyboardEvent) => {
+                                if (e.key === ' ' || e.key === 'Enter') {
+                                    e.preventDefault();
+                                    toggle(i);
+                                }
+                            },
+                        } : {})}
+                        style={selected.includes(i) ? { boxShadow: 'inset 3px 0 0 var(--primary)', filter: 'brightness(1.35) saturate(1.5)' } : undefined}
+                        data-selected={selected.includes(i) || undefined}
                         className={
                             line.origin === '+'
-                                ? 'bg-green-500/15 text-green-700 dark:text-green-400 px-2'
+                                ? 'bg-green-500/15 text-green-700 dark:text-green-400 px-2 cursor-pointer'
                                 : line.origin === '-'
-                                    ? 'bg-red-500/15 text-red-700 dark:text-red-400 px-2'
+                                    ? 'bg-red-500/15 text-red-700 dark:text-red-400 px-2 cursor-pointer'
                                     : 'px-2 text-muted-foreground'
                         }
                     >
@@ -129,6 +154,10 @@ export default function HunkView({ repoPath, filePath, onChanged }: HunkViewProp
         if (!confirm('Discard this hunk? The change will be lost.')) return;
         run(() => discardHunk(repoPath, filePath, hunk));
     };
+    const handleLines = (action: 'stage' | 'unstage' | 'discard', hunk: GitDiffHunk, lines: number[]) => {
+        if (action === 'discard' && !confirm(`Discard ${lines.length} selected line(s)? The change will be lost.`)) return;
+        run(() => applyLines(action, repoPath, filePath, hunk, lines));
+    };
 
     if (loading) {
         return (
@@ -153,6 +182,8 @@ export default function HunkView({ repoPath, filePath, onChanged }: HunkViewProp
                     <div className="mb-3 p-2 rounded bg-destructive/10 text-destructive text-xs">{error}</div>
                 )}
 
+                <p className="text-[10px] text-muted-foreground mb-2">Click changed lines to act on just those.</p>
+
                 <div className="text-[10px] uppercase tracking-wider font-bold text-muted-foreground mb-2">
                     Unstaged changes {unstaged.length > 0 && `(${unstaged.length} hunk${unstaged.length > 1 ? 's' : ''})`}
                 </div>
@@ -161,13 +192,14 @@ export default function HunkView({ repoPath, filePath, onChanged }: HunkViewProp
                 )}
                 {unstaged.map(hunk => (
                     <HunkBlock
-                        key={`u-${hunk.index}`}
+                        key={`u-${hunk.index}-${hunk.id}`}
                         hunk={hunk}
                         staged={false}
                         busy={busy}
                         onStage={handleStage}
                         onUnstage={handleUnstage}
                         onDiscard={handleDiscard}
+                        onLines={handleLines}
                     />
                 ))}
 
@@ -179,13 +211,14 @@ export default function HunkView({ repoPath, filePath, onChanged }: HunkViewProp
                 )}
                 {staged.map(hunk => (
                     <HunkBlock
-                        key={`s-${hunk.index}`}
+                        key={`s-${hunk.index}-${hunk.id}`}
                         hunk={hunk}
                         staged={true}
                         busy={busy}
                         onStage={handleStage}
                         onUnstage={handleUnstage}
                         onDiscard={handleDiscard}
+                        onLines={handleLines}
                     />
                 ))}
             </div>

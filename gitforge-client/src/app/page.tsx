@@ -7,12 +7,13 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
-import { commitChanges, getCommitChanges, getCommitFileDiff, merge, cherryPick, createBranch, fetchRepo, pullRepo, pushRepo, getStashes, stashChanges, popStash, dropStash, undoLastCommit, startInteractiveRebase, continueRebase, deleteBranch, getOperation, abortOperation, type GitAuth, type OperationStatus } from '@/lib/api';
-import { checkout, getTags, createTag, deleteTag, appendFile, getBlamePorcelain, getReflog, reset, openDifftool, restoreAll, getCustomGraph, initRepo, getDiffFile, dropStashElectron, gitRm, bisectStart, bisectReset, bisectGood, bisectBad, revertCommit, gitArchive, gitGc, gitMv, generateAICommitMessage, reviewChanges, getLog, stashPush, getDiffDetails, fetchCommitStatus, getConfig, getFileContentBinary, stageFile, unstageFile, getRepoStatus, getBranches, discardPath, discardUnstaged, getCommitChangesElectron, getCommitFileDiffElectron, openTerminal } from '@/lib/electron';
+import { commitChanges, getCommitChanges, getCommitFileDiff, merge, cherryPick, createBranch, fetchRepo, pullRepo, pushRepo, getStashes, stashChanges, popStash, dropStash, undoLastCommit, startInteractiveRebase, continueRebase, deleteBranch, getOperation, abortOperation, getHistory, getLogPage, type GitAuth, type OperationStatus } from '@/lib/api';
+import { checkout, getTags, createTag, deleteTag, appendFile, getBlamePorcelain, getReflog, reset, openDifftool, restoreAll, getCustomGraph, initRepo, getDiffFile, dropStashElectron, gitRm, bisectStart, bisectReset, bisectGood, bisectBad, revertCommit, gitArchive, gitGc, gitMv, generateAICommitMessage, reviewChanges, stashPush, getDiffDetails, fetchCommitStatus, getConfig, getFileContentBinary, stageFile, unstageFile, getRepoStatus, getBranches, discardPath, discardUnstaged, getCommitChangesElectron, getCommitFileDiffElectron, openTerminal } from '@/lib/electron';
 import { planUndo } from '@/lib/undo';
 import { getBridge } from '@/lib/bridge';
 import { hasConflictMarkers, isConflicted, isStageable, isStaged as isStagedEntry, isUnstaged } from '@/lib/status';
 import { filterHistory, isFilterActive } from '@/lib/historyFilter';
+import SignatureBadge from '@/components/SignatureBadge';
 import DiffView from '@/components/DiffView';
 import InternalDiffView from '@/components/InternalDiffView';
 import PatchView from '@/components/PatchView';
@@ -190,6 +191,11 @@ export default function Home() {
   const [history, setHistory] = useState<CommitInfo[]>([]);
   const [textGraph, setTextGraph] = useState('');
   const [historyLimit, setHistoryLimit] = useState(50);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  // Signing: the repository's commit.gpgsign unless the user ticked or unticked the box
+  const [configSign, setConfigSign] = useState(false);
+  const [signOverride, setSignOverride] = useState<boolean | null>(null);
   const [commitStatuses, setCommitStatuses] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [graphLoading, setGraphLoading] = useState(false);
@@ -462,6 +468,8 @@ export default function Home() {
         setDiffData(null);
         setViewMode('workdir');
         setGitAuth({});
+        setSignOverride(null);
+        setConfigSign(false);
         setCommitStatuses({});
         setOperation({ state: 'none', conflicts: [] });
     }
@@ -469,14 +477,15 @@ export default function Home() {
     try {
       const [statusData, logData, branchData, stashData, operationData] = await Promise.all([
         getRepoStatus(path),
-        getLog(path, limit),
+        getHistory(path, limit),
         getBranches(path),
         getStashes(path).catch(() => []),
         getOperation(path).catch((): OperationStatus => ({ state: 'none', conflicts: [] }))
       ]);
       setOperation(operationData);
       setStatus(statusData);
-      setHistory(logData);
+      setHistory(logData.commits);
+      setHasMoreHistory(logData.hasMore);
       setBranches(branchData);
       setStashes(stashData || []);
 
@@ -502,7 +511,7 @@ export default function Home() {
       addToRecent(path);
       
       // Fetch statuses
-      loadStatuses(path, logData);
+      loadStatuses(path, logData.commits);
     } catch (err) {
       setError(errMsg(err) || 'Failed to load repository');
     } finally {
@@ -527,9 +536,10 @@ export default function Home() {
               });
           }
           if (path !== loadedPathRef.current) return; // another repository was opened meanwhile
+          setConfigSign(lines.some((l: string) => l.toLowerCase() === 'commit.gpgsign=true'));
           const tokenHostLine = lines.find((l: string) => l.startsWith('github.tokenhost='));
           setGitAuth(tokenLine
-              ? { token: tokenLine.substring(13), tokenHost: tokenHostLine?.substring(17) }
+              ? { token: tokenLine.substring(13), tokenHost: tokenHostLine?.substring(17) || undefined }
               : {});
 
           if (!tokenLine || !remoteLine) return;
@@ -771,17 +781,29 @@ function isImage(path: string) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- runs only when a refresh delivers a new status
   }, [status]);
 
-  const loadMore = () => {
-      const newLimit = historyLimit + 50;
-      setHistoryLimit(newLimit);
-      loadRepo(newLimit);
+  const loadMore = async () => {
+      setLoadingMore(true);
+      try {
+          const page = await getLogPage(repoPath, history.length, 50);
+          if (repoPath !== loadedPathRef.current) return;
+          const known = new Set(history.map(c => c.id));
+          const commits = [...history, ...page.commits.filter(c => !known.has(c.id))];
+          setHistory(commits);
+          setHasMoreHistory(page.hasMore);
+          // The graph and later refreshes cover the same number of commits
+          setHistoryLimit(Math.max(commits.length, historyLimit));
+      } catch (err) {
+          setError(errMsg(err));
+      } finally {
+          setLoadingMore(false);
+      }
   };
 
   const handleCommit = async () => {
       if (!commitMessage) return;
       setIsCommitting(true);
       try {
-          await commitChanges(repoPath, commitMessage, gitUser.name, gitUser.email, amend);
+          await commitChanges(repoPath, commitMessage, gitUser.name, gitUser.email, amend, signOverride ?? undefined);
           setCommitMessage('');
           setAmend(false);
           if (pushOnCommit) {
@@ -2195,6 +2217,14 @@ function isImage(path: string) {
                             <label htmlFor="pushOnCommit" className="text-[10px] font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
                                 Push
                             </label>
+                            <Checkbox 
+                                id="signCommit" 
+                                checked={signOverride ?? configSign} 
+                                onCheckedChange={(checked) => setSignOverride(!!checked)} 
+                            />
+                            <label htmlFor="signCommit" title="Sign the commit with your GPG or SSH key" className="text-[10px] font-medium leading-none">
+                                Sign
+                            </label>
                         </div>
                         <div className="flex gap-1">
                             <Button 
@@ -2431,9 +2461,9 @@ function isImage(path: string) {
                                                                                             <Search className="h-3.5 w-3.5" />
                                                                                         </Button>
                                                                                     </div>                            <Separator orientation="vertical" className="h-4" />
-                            {history.length > 0 && (
-                                <Button variant="outline" size="sm" onClick={loadMore} disabled={loading} className="h-7 text-[10px]">
-                                    {loading ? 'Loading...' : 'Load 50 More'}
+                            {hasMoreHistory && (
+                                <Button variant="outline" size="sm" onClick={loadMore} disabled={loading || loadingMore} className="h-7 text-[10px]">
+                                    {loadingMore ? 'Loading...' : 'Load 50 More'}
                                 </Button>
                             )}
                         </div>
@@ -2456,6 +2486,7 @@ function isImage(path: string) {
                                                     <span className="text-slate-400">{c.timestamp?.substring(0, 10)}</span>
                                                     <span className="text-blue-300">{c.author}</span>
                                                     <span>{c.message}</span>
+                                                    <SignatureBadge code={c.signature} />
                                                 </button>
                                             ))}
                                         </div>
@@ -2488,6 +2519,7 @@ function isImage(path: string) {
                                             <div className="font-mono bg-muted px-2 py-0.5 rounded select-all">
                                                 {selectedCommit.id}
                                             </div>
+                                            <SignatureBadge code={selectedCommit.signature} />
                                         </div>
                                     </div>
                                     <div className="flex gap-2 flex-shrink-0">

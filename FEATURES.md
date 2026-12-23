@@ -118,3 +118,15 @@ GitForge is a modern, AI-powered desktop Git client. It pairs an Electron + Next
 - .NET 10 Web API sidecar on `localhost:5030`, LibGit2Sharp with system-`git` fallback
 - Cross-platform packaging (Windows / macOS / Linux) via CI (`build.yml`); installers attached to releases
 - Test coverage: Vitest + Testing Library (client), xUnit (server)
+
+## History, signing and large files
+*   **Paged history:** "Load 50 More" fetches the next page of all branches.
+*   **Commit signing:** a "Sign" checkbox next to Amend and Push (GPG or SSH, following your git configuration), with a signature badge on commits.
+*   **Line staging:** in the hunk view, click changed lines to stage, unstage or discard only those.
+*   **Git Flow finish:** finish features, releases and hotfixes, with tags; resolve conflicts and run finish again.
+*   **Git LFS:** status, track patterns and pull files (Settings, LFS tab; needs `git-lfs`).
+
+## Access
+*   **SSH keys:** list public keys, copy them and generate ed25519 keys (Settings, Access tab).
+*   **GitHub sign-in:** OAuth device flow with your own OAuth app client ID; the token is kept by the git credential helper.
+*   **Token host:** `github.tokenhost` lets the access token be used with a host other than github.com.

@@ -7,11 +7,21 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { getConfig, setConfig } from '@/lib/electron';
-import { createBranch, checkout } from '@/lib/api'; // Standard git ops
+import { createBranch, checkout, finishGitFlow, ApiError, type GitFlowFinish } from '@/lib/api';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Loader2, GitBranch, Play } from 'lucide-react';
 
 // Narrow unknown errors to a printable message
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function parseConflict(body: string): { message: string; conflicts: string[] } | null {
+    try {
+        const parsed = JSON.parse(body);
+        return Array.isArray(parsed.conflicts) ? parsed : null;
+    } catch {
+        return null; // other 409s are plain text
+    }
+}
 
 interface GitFlowDialogProps {
     open: boolean;
@@ -111,6 +121,51 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
         }
     };
 
+    const [keepBranch, setKeepBranch] = useState(false);
+    const [tagMessage, setTagMessage] = useState('');
+
+    // A conflict leaves the merge for the user to resolve and commit; running
+    // finish again with the same name completes the remaining steps.
+    const finish = async (type: GitFlowFinish['type'], name: string, reset: () => void) => {
+        setLoading(true);
+        try {
+            const result = await finishGitFlow({
+                repoPath, type, name, keepBranch,
+                tagMessage: type !== 'feature' && tagMessage ? tagMessage : undefined,
+            });
+            reset();
+            setTagMessage('');
+            onOpenChange(false);
+            alert(`Finished ${result.branch}${result.tag ? ` (tag ${result.tag})` : ''}.`);
+        } catch (e) {
+            const conflict = e instanceof ApiError && e.status === 409 ? parseConflict(e.message) : null;
+            if (conflict) {
+                onOpenChange(false);
+                alert(`${conflict.message}\n\nConflicts:\n${conflict.conflicts.join('\n')}`);
+            } else {
+                alert(errMsg(e));
+            }
+        } finally {
+            setLoading(false);
+            onRefresh();
+        }
+    };
+
+    const finishControls = (type: GitFlowFinish['type'], name: string, reset: () => void) => (
+        <div className="space-y-2 border-t pt-3">
+            {type !== 'feature' && (
+                <Input value={tagMessage} onChange={e => setTagMessage(e.target.value)} placeholder="Tag message (optional)" />
+            )}
+            <div className="flex items-center gap-2">
+                <Checkbox id={`keep-${type}`} checked={keepBranch} onCheckedChange={c => setKeepBranch(!!c)} />
+                <label htmlFor={`keep-${type}`} className="text-xs">Keep the branch</label>
+            </div>
+            <Button variant="outline" className="w-full capitalize" onClick={() => finish(type, name, reset)} disabled={!name}>
+                Finish {type}
+            </Button>
+        </div>
+    );
+
     const startFeature = () => {
         if (featureName) startBranch(developBranch, `${featurePrefix}${featureName}`, () => setFeatureName(''));
     };
@@ -178,6 +233,7 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
                             <p className="text-xs text-muted-foreground text-center">
                                 Creates a new branch from <strong>{developBranch}</strong>.
                             </p>
+                            {finishControls('feature', featureName, () => setFeatureName(''))}
                         </TabsContent>
                         
                         {/* Similar tabs for Release (from develop) and Hotfix (from master) */}
@@ -197,6 +253,7 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
                              <p className="text-xs text-muted-foreground text-center">
                                 Creates a new branch from <strong>{developBranch}</strong>.
                             </p>
+                            {finishControls('release', releaseName, () => setReleaseName(''))}
                         </TabsContent>
 
                         <TabsContent value="hotfix" className="space-y-4 py-4">
@@ -215,6 +272,7 @@ export default function GitFlowDialog({ open, onOpenChange, repoPath, onRefresh 
                              <p className="text-xs text-muted-foreground text-center">
                                 Creates a new branch from <strong>{masterBranch}</strong>.
                             </p>
+                            {finishControls('hotfix', hotfixName, () => setHotfixName(''))}
                         </TabsContent>
                     </Tabs>
                 )}

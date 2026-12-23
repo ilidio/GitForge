@@ -1,4 +1,5 @@
 import { sidecarFetch } from './sidecar';
+import type { CommitInfo } from './types';
 
 const API_BASE_URL = 'http://localhost:5030/api';
 
@@ -188,8 +189,9 @@ export async function unstageFile(repoPath: string, filePath: string) {
   await post(`unstage?repoPath=${encodeURIComponent(repoPath)}&filePath=${encodeURIComponent(filePath)}`);
 }
 
-export async function commitChanges(repoPath: string, message: string, authorName: string, authorEmail: string, amend = false) {
-    await post('commit', { repoPath, message, authorName, authorEmail, amend });
+/** Without `sign` the server follows commit.gpgsign. */
+export async function commitChanges(repoPath: string, message: string, authorName: string, authorEmail: string, amend = false, sign?: boolean) {
+    await post('commit', { repoPath, message, authorName, authorEmail, amend, sign });
 }
 
 export async function undoLastCommit(repoPath: string) {
@@ -293,3 +295,126 @@ export async function getOperation(repoPath: string): Promise<OperationStatus> {
 export async function abortOperation(repoPath: string) {
     await post(`operation/abort?repoPath=${encodeURIComponent(repoPath)}`);
 }
+
+// ------------------------------------------------------------------
+// Line-level staging
+// ------------------------------------------------------------------
+
+/** `lines` are indexes into hunk.lines. Unstage takes hunks loaded with staged=true. */
+export async function applyLines(action: 'stage' | 'unstage' | 'discard', repoPath: string, filePath: string, hunk: GitDiffHunk, lines: number[]) {
+    await post(`lines/${action}`, { repoPath, filePath, hunkIndex: hunk.index, hunkId: hunk.id, lines });
+}
+
+// ------------------------------------------------------------------
+// Paged history
+// ------------------------------------------------------------------
+
+export interface LogPage {
+    commits: CommitInfo[];
+    hasMore: boolean;
+}
+
+export const LOG_PAGE_LIMIT = 500;
+
+async function request<T>(path: string, body?: unknown, method: 'GET' | 'POST' = body === undefined ? 'GET' : 'POST'): Promise<T> {
+    const response = await sidecarFetch(`${API_BASE_URL}/${path}`, {
+        method,
+        ...(body !== undefined ? {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        } : {}),
+    });
+    const text = await response.text();
+    if (!response.ok) throw new ApiError(text || `Request failed: ${path}`, response.status);
+    return (text ? JSON.parse(text) : undefined) as T;
+}
+
+const repo = (repoPath: string) => `repoPath=${encodeURIComponent(repoPath)}`;
+
+export const getLogPage = (repoPath: string, skip = 0, count = 50) =>
+    request<LogPage>(`repository/log/page?${repo(repoPath)}&skip=${skip}&count=${count}`);
+
+/** The newest `limit` commits, however many pages that takes. */
+export async function getHistory(repoPath: string, limit: number): Promise<LogPage> {
+    const commits: CommitInfo[] = [];
+    let hasMore = true;
+    while (hasMore && commits.length < limit) {
+        const page = await getLogPage(repoPath, commits.length, Math.min(limit - commits.length, LOG_PAGE_LIMIT));
+        commits.push(...page.commits);
+        hasMore = page.hasMore && page.commits.length > 0;
+    }
+    return { commits, hasMore };
+}
+
+// ------------------------------------------------------------------
+// Git Flow
+// ------------------------------------------------------------------
+
+export interface GitFlowFinish {
+    repoPath: string;
+    type: 'feature' | 'release' | 'hotfix';
+    name: string;
+    tagMessage?: string;
+    keepBranch: boolean;
+}
+
+export const finishGitFlow = (options: GitFlowFinish) =>
+    request<{ status: string; branch: string; tag: string | null }>('gitflow/finish', options);
+
+// ------------------------------------------------------------------
+// Git LFS
+// ------------------------------------------------------------------
+
+export interface LfsStatus {
+    installed: boolean;
+    used: boolean;
+    patterns: string[];
+    files: { path: string; downloaded: boolean }[];
+}
+
+export const getLfsStatus = (repoPath: string) => request<LfsStatus>(`lfs/status?${repo(repoPath)}`);
+export const trackLfs = (repoPath: string, pattern: string) => request<void>('lfs/track', { repoPath, pattern });
+export const pullLfs = (repoPath: string) => request<void>(`lfs/pull?${repo(repoPath)}`, undefined, 'POST');
+
+// ------------------------------------------------------------------
+// SSH keys
+// ------------------------------------------------------------------
+
+export interface SshKey {
+    name: string;
+    path: string;
+    publicKey: string;
+}
+
+export const getSshKeys = () => request<SshKey[]>('ssh/keys');
+export const generateSshKey = (name: string, comment?: string, passphrase?: string) =>
+    request<SshKey>('ssh/keys', { name, comment, passphrase });
+
+// ------------------------------------------------------------------
+// GitHub sign-in (OAuth device flow)
+// ------------------------------------------------------------------
+
+export interface GitHubStatus {
+    configured: boolean;
+    loggedIn: boolean;
+    username: string | null;
+}
+
+export interface DeviceFlow {
+    flowId: string;
+    userCode: string;
+    verificationUri: string;
+    expiresIn: number;
+    interval: number;
+}
+
+export interface DevicePoll {
+    status: 'pending' | 'authorized' | 'denied' | 'expired';
+    interval: number;
+    username: string | null;
+}
+
+export const getGitHubStatus = () => request<GitHubStatus>('auth/github/status');
+export const startGitHubLogin = (clientId?: string) => request<DeviceFlow>('auth/github/device/start', { clientId });
+export const pollGitHubLogin = (flowId: string) => request<DevicePoll>('auth/github/device/poll', { flowId });
+export const logoutGitHub = () => request<void>('auth/github/logout', undefined, 'POST');
