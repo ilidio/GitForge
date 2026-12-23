@@ -1,7 +1,9 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
 const path = require('path');
-const { spawn, exec } = require('child_process');
+const { spawn, execFile } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
+const { MAX_BUFFER, runGit, operand, remoteUrl, integer, parseLogCommand, countLines } = require('./git');
 
 let loadURL;
 
@@ -18,6 +20,9 @@ app.setName('GitForge');
 
 let sidecarProcess = null;
 let mainWindow = null;
+
+// Shared only with the sidecar and our renderer, so other local pages can't use the API.
+const sidecarToken = crypto.randomBytes(32).toString('hex');
 
 function createMenu() {
     const isMac = process.platform === 'darwin';
@@ -128,31 +133,11 @@ function createMenu() {
     Menu.setApplicationMenu(menu);
 }
 
-function runGit(command, repoPath, options = { trim: true }) {
-  // Normalize path for the OS
-  const normalizedPath = path.normalize(repoPath);
-  
-  return new Promise((resolve, reject) => {
-      // Use a larger maxBuffer and ensure the path is handled correctly by the shell
-      exec(command, { 
-          cwd: normalizedPath, 
-          maxBuffer: 1024 * 1024 * 10 
-      }, (error, stdout, stderr) => {
-          if (error) {
-              const errorMessage = stderr ? stderr.trim() : error.message;
-              reject(new Error(errorMessage));
-          } else {
-              const output = options.trim ? stdout.trim() : stdout;
-              resolve(output);
-          }
-      });
-  });
-}
-
 function startSidecar() {
   const isWindows = process.platform === 'win32';
   const isMac = process.platform === 'darwin';
   const dotnetCmd = isWindows ? 'dotnet.exe' : 'dotnet';
+  const env = { ...process.env, GITFORGE_TOKEN: sidecarToken };
 
   if (!app.isPackaged) {
     console.log('Starting sidecar in dev mode...');
@@ -161,6 +146,7 @@ function startSidecar() {
     // In dev mode, we use 'dotnet run'. On Mac, shell: true helps pick up the environment.
     sidecarProcess = spawn(dotnetCmd, ['run', '--project', 'GitForge.Server.csproj'], {
       cwd: serverPath,
+      env,
       stdio: 'inherit',
       shell: isWindows || isMac
     });
@@ -176,6 +162,7 @@ function startSidecar() {
     }
 
     sidecarProcess = spawn(sidecarPath, ['--urls', 'http://localhost:5030'], { 
+        env,
         stdio: 'inherit',
         cwd: path.dirname(sidecarPath)
     });
@@ -230,13 +217,15 @@ app.whenReady().then(() => {
     return { canceled, filePaths: filePaths || [] };
   });
 
+  ipcMain.handle('sidecar:getToken', () => sidecarToken);
+
   // --- Git IPC Handlers ---
 
   ipcMain.handle('git:commitChanges', async (_, { repoPath, sha }) => {
       // Get file list and statuses for a commit
       // --name-status gives A/M/D etc.
       // --pretty=format: ensures we don't get the commit message again
-      const output = await runGit(`git show --name-status --pretty=format: ${sha}`, repoPath);
+      const output = await runGit(['show', '--name-status', '--pretty=format:', operand(sha, 'commit'), '--'], repoPath);
       if (!output) return [];
       
       return output.split('\n').filter(Boolean).map(line => {
@@ -252,13 +241,14 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('git:getCommitFileDiff', async (_, { repoPath, sha, filePath }) => {
+      operand(sha, 'commit');
       // Get the patch - do NOT trim
-      const patch = await runGit(`git show ${sha} -- "${filePath}"`, repoPath, { trim: false });
+      const patch = await runGit(['show', sha, '--', filePath], repoPath, { trim: false });
       
       // Get original content (from parent) - do NOT trim
       let original = '';
       try {
-          original = await runGit(`git show ${sha}^:"${filePath}"`, repoPath, { trim: false });
+          original = await runGit(['show', `${sha}^:${filePath}`], repoPath, { trim: false });
       } catch {
           // Might be a new file
       }
@@ -266,7 +256,7 @@ app.whenReady().then(() => {
       // Get modified content (from this commit) - do NOT trim
       let modified = '';
       try {
-          modified = await runGit(`git show ${sha}:"${filePath}"`, repoPath, { trim: false });
+          modified = await runGit(['show', `${sha}:${filePath}`], repoPath, { trim: false });
       } catch {
           // Might be a deleted file
       }
@@ -276,12 +266,12 @@ app.whenReady().then(() => {
 
   ipcMain.handle('git:log', async (_, { repoPath, count = 50 }) => {
       // Added %G? for GPG signature status: G=Good, B=Bad, U=Unknown, X=Expired, Y=ExpiredKey, R=RevokedKey, E=CantCheck, N=None
-      return runGit(`git log -n ${count} --pretty=format:"%H|%an|%ad|%s|%G?" --date=iso`, repoPath);
+      return runGit(['log', '-n', integer(count), '--pretty=format:%H|%an|%ad|%s|%G?', '--date=iso'], repoPath);
   });
 
   ipcMain.handle('git:getCommitsForDate', async (_, { repoPath, since, until }) => {
       // git log --since="since" --until="until" --pretty=format:"%H|%an|%ad|%s" --date=iso
-      const output = await runGit(`git log --since="${since}" --until="${until}" --pretty=format:"%H|%an|%ad|%s" --date=iso`, repoPath);
+      const output = await runGit(['log', `--since=${since}`, `--until=${until}`, '--pretty=format:%H|%an|%ad|%s', '--date=iso'], repoPath);
       if (!output) return [];
       
       const commits = output.split('\n').filter(Boolean).map((line) => {
@@ -292,7 +282,7 @@ app.whenReady().then(() => {
       // For each commit, get a short diff summary
       for (const commit of commits) {
           try {
-              commit.diff = await runGit(`git show --stat ${commit.id}`, repoPath, { trim: false });
+              commit.diff = await runGit(['show', '--stat', commit.id], repoPath, { trim: false });
           } catch {
               commit.diff = "";
           }
@@ -303,14 +293,10 @@ app.whenReady().then(() => {
 
   ipcMain.handle('git:stashPush', async (_, { repoPath, message, files }) => {
       // git stash push -m "message" -- file1 file2
-      let cmd = 'git stash push';
-      if (message) cmd += ` -m "${message}"`;
-      if (files && files.length > 0) {
-          // Quote files
-          const fileList = files.map(f => `"${f}"`).join(' ');
-          cmd += ` -- ${fileList}`;
-      }
-      return runGit(cmd, repoPath);
+      const args = ['stash', 'push'];
+      if (message) args.push('-m', message);
+      if (files && files.length > 0) args.push('--', ...files);
+      return runGit(args, repoPath);
   });
 
   ipcMain.handle('ai:generateCommitMessage', async (_, { diff, apiKey, endpoint, model, context }) => {
@@ -532,6 +518,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('git:showBinary', async (_, { repoPath, ref, filePath }) => {
       // Returns base64 string
+      if (String(ref).startsWith('-')) return null;
       return new Promise((resolve) => {
           // git show ref:path
           const child = spawn('git', ['show', `${ref}:${filePath}`], { cwd: repoPath });
@@ -549,11 +536,11 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('git:diffDetails', async (_, { repoPath, filePath, staged }) => {
-      const patchCmd = staged ? `git diff --staged -- "${filePath}"` : `git diff -- "${filePath}"`;
+      const diffArgs = staged ? ['diff', '--staged', '--', filePath] : ['diff', '--', filePath];
       
-      // We use a custom exec here because git diff returns 1 if differences are found
+      // We use a custom execFile here because git diff returns 1 if differences are found
       const patch = await new Promise((resolve) => {
-          exec(patchCmd, { cwd: repoPath, maxBuffer: 1024 * 1024 * 10 }, (err, stdout, stderr) => {
+          execFile('git', diffArgs, { cwd: repoPath, maxBuffer: MAX_BUFFER }, (err, stdout, stderr) => {
               // exit code 1 is fine for diff
               resolve(stdout || stderr || '');
           });
@@ -565,16 +552,16 @@ app.whenReady().then(() => {
       if (staged) {
           // Staged: HEAD vs Index
           try {
-              original = await runGit(`git show HEAD:"${filePath}"`, repoPath, { trim: false });
+              original = await runGit(['show', `HEAD:${filePath}`], repoPath, { trim: false });
           } catch {}
           try {
               // Quote the entire refspec for index lookup
-              modified = await runGit(`git show ":${filePath}"`, repoPath, { trim: false });
+              modified = await runGit(['show', `:${filePath}`], repoPath, { trim: false });
           } catch {}
       } else {
           // Unstaged: Index vs Workdir
           try {
-              original = await runGit(`git show ":${filePath}"`, repoPath, { trim: false });
+              original = await runGit(['show', `:${filePath}`], repoPath, { trim: false });
           } catch {
               // If not in index (untracked), original is empty
           }
@@ -596,7 +583,7 @@ app.whenReady().then(() => {
 
       try {
           if (refA) {
-              contentA = await runGit(`git show "${refA}:${pathA}"`, repoPath, { trim: false });
+              contentA = await runGit(['show', `${operand(refA, 'ref')}:${pathA}`], repoPath, { trim: false });
           } else {
               const fullPathA = path.normalize(path.join(repoPath, pathA));
               if (fs.existsSync(fullPathA)) {
@@ -609,7 +596,7 @@ app.whenReady().then(() => {
 
       try {
           if (refB) {
-              contentB = await runGit(`git show "${refB}:${pathB}"`, repoPath, { trim: false });
+              contentB = await runGit(['show', `${operand(refB, 'ref')}:${pathB}`], repoPath, { trim: false });
           } else {
               const fullPathB = path.normalize(path.join(repoPath, pathB));
               if (fs.existsSync(fullPathB)) {
@@ -630,7 +617,7 @@ app.whenReady().then(() => {
       fs.writeFileSync(fileBTmp, contentB);
 
       return new Promise((resolve) => {
-          exec(`git diff --no-index --color=never "${fileATmp}" "${fileBTmp}"`, { cwd: repoPath }, (err, stdout, stderr) => {
+          execFile('git', ['diff', '--no-index', '--color=never', '--', fileATmp, fileBTmp], { cwd: repoPath, maxBuffer: MAX_BUFFER }, (err, stdout, stderr) => {
               try {
                 fs.unlinkSync(fileATmp);
                 fs.unlinkSync(fileBTmp);
@@ -669,8 +656,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('git:ls-files', async (_, repoPath) => {
       // List all tracked files + untracked files
-      // git ls-files -co --exclude-standard
-      return runGit('git ls-files -co --exclude-standard', repoPath);
+      return runGit(['ls-files', '-co', '--exclude-standard'], repoPath);
   });
 
   // Simple terminal shell spawn
@@ -725,79 +711,77 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('git:getTags', async (_, repoPath) => {
-      return runGit('git tag --sort=-creatordate --format="%(refname:short)|%(subject)"', repoPath);
+      return runGit(['tag', '--sort=-creatordate', '--format=%(refname:short)|%(subject)'], repoPath);
   });
 
   ipcMain.handle('git:createTag', async (_, { repoPath, name, message, sha }) => {
-      // Quote arguments to handle spaces and special chars
-      let cmd = `git tag -a "${name}" -m "${message || name}"`;
-      if (sha) cmd += ` ${sha}`;
-      return runGit(cmd, repoPath);
+      const args = ['tag', '-a', '-m', message || name, operand(name, 'tag name')];
+      if (sha) args.push(operand(sha, 'commit'));
+      return runGit(args, repoPath);
   });
 
   ipcMain.handle('git:deleteTag', async (_, { repoPath, name }) => {
-      return runGit(`git tag -d "${name}"`, repoPath);
+      return runGit(['tag', '-d', operand(name, 'tag name')], repoPath);
   });
 
   ipcMain.handle('git:blame', async (_, { repoPath, filePath }) => {
-      return runGit(`git blame "${filePath}"`, repoPath);
+      return runGit(['blame', '--', filePath], repoPath);
   });
 
   ipcMain.handle('git:blamePorcelain', async (_, { repoPath, filePath }) => {
-      return runGit(`git blame --line-porcelain "${filePath}"`, repoPath);
+      return runGit(['blame', '--line-porcelain', '--', filePath], repoPath);
   });
 
   ipcMain.handle('git:getConfig', async (_, repoPath) => {
-      return runGit('git config --list', repoPath);
+      return runGit(['config', '--list'], repoPath);
   });
 
   ipcMain.handle('git:setConfig', async (_, { repoPath, key, value }) => {
-      return runGit(`git config "${key}" "${value}"`, repoPath);
+      return runGit(['config', '--', operand(key, 'config key'), value], repoPath);
   });
 
   ipcMain.handle('git:getRemotes', async (_, repoPath) => {
-      return runGit('git remote -v', repoPath);
+      return runGit(['remote', '-v'], repoPath);
   });
 
   ipcMain.handle('git:addRemote', async (_, { repoPath, name, url }) => {
-      return runGit(`git remote add "${name}" "${url}"`, repoPath);
+      return runGit(['remote', 'add', operand(name, 'remote name'), remoteUrl(url)], repoPath);
   });
 
   ipcMain.handle('git:removeRemote', async (_, { repoPath, name }) => {
-      return runGit(`git remote remove "${name}"`, repoPath);
+      return runGit(['remote', 'remove', operand(name, 'remote name')], repoPath);
   });
 
   ipcMain.handle('git:logFile', async (_, { repoPath, filePath, limit = 50 }) => {
-      return runGit(`git log -n ${limit} --pretty=format:"%H|%an|%ad|%s" --date=iso -- "${filePath}"`, repoPath);
+      return runGit(['log', '-n', integer(limit), '--pretty=format:%H|%an|%ad|%s', '--date=iso', '--', filePath], repoPath);
   });
 
   ipcMain.handle('git:reflog', async (_, { repoPath, limit = 20 }) => {
-      return runGit(`git reflog -n ${limit} --pretty=format:"%H|%gd|%gs"`, repoPath);
+      return runGit(['reflog', '-n', integer(limit), '--pretty=format:%H|%gd|%gs'], repoPath);
   });
 
   ipcMain.handle('git:reset', async (_, { repoPath, target, mode = 'mixed' }) => {
-      return runGit(`git reset --${mode} "${target}"`, repoPath);
+      if (!['soft', 'mixed', 'hard', 'keep'].includes(mode)) throw new Error(`Invalid reset mode: "${mode}"`);
+      return runGit(['reset', `--${mode}`, operand(target, 'target'), '--'], repoPath);
   });
 
   ipcMain.handle('git:checkout', async (_, { repoPath, target }) => {
-      return runGit(`git checkout "${target}"`, repoPath);
+      return runGit(['checkout', operand(target, 'target'), '--'], repoPath);
   });
 
   ipcMain.handle('git:openDifftool', async (_, { repoPath, filePath }) => {
-      return runGit(`git difftool -y "${filePath}"`, repoPath);
+      return runGit(['difftool', '-y', '--', filePath], repoPath);
   });
 
   ipcMain.handle('git:getCustomGraph', async (_, { repoPath, command }) => {
-      // Ensure we use color=always for the terminal graph
-      const cmdWithColor = command.includes('--color') ? command : `${command} --color=always`;
-      return runGit(cmdWithColor, repoPath);
+      return runGit(parseLogCommand(command), repoPath);
   });
 
   ipcMain.handle('git:globalGrep', async (_, { repoPaths, pattern }) => {
       const results = [];
       for (const repoPath of repoPaths) {
           try {
-              const output = await runGit(`git log -G "${pattern}" --pretty=format:"%H|%an|%ad|%s" --date=iso`, repoPath);
+              const output = await runGit(['log', `-G${pattern}`, '--pretty=format:%H|%an|%ad|%s', '--date=iso'], repoPath);
               if (output) {
                   const parsed = output.split('\n').map(line => {
                       const [id, author, date, message] = line.split('|');
@@ -813,40 +797,37 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('git:getSubmodules', async (_, repoPath) => {
-      return runGit('git submodule status', repoPath);
+      return runGit(['submodule', 'status'], repoPath);
   });
 
   ipcMain.handle('git:updateSubmodule', async (_, { repoPath, name }) => {
-      return runGit(`git submodule update --init --recursive "${name}"`, repoPath);
+      return runGit(['submodule', 'update', '--init', '--recursive', '--', name], repoPath);
   });
 
   ipcMain.handle('git:getRepoStats', async (_, repoPath) => {
-      const authors = await runGit('git shortlog -sn --all', repoPath);
-      const activity = await runGit('git log --date=short --pretty=format:%ad', repoPath);
-      const hotFiles = await runGit('git log --name-only --pretty=format: | sort | uniq -c | sort -nr | head -n 10', repoPath);
+      const authors = await runGit(['shortlog', '-sn', '--all'], repoPath);
+      const activity = await runGit(['log', '--date=short', '--pretty=format:%ad'], repoPath);
+      const hotFiles = await countLines(await runGit(['log', '--name-only', '--pretty=format:'], repoPath));
       
       return { authors, activity, hotFiles };
   });
 
   ipcMain.handle('git:grep', async (_, { repoPath, pattern }) => {
       // Find commits where content matching pattern was changed
-      return runGit(`git log -G "${pattern}" --pretty=format:"%H|%an|%ad|%s" --date=iso`, repoPath);
+      return runGit(['log', `-G${pattern}`, '--pretty=format:%H|%an|%ad|%s', '--date=iso'], repoPath);
   });
 
   ipcMain.handle('git:restoreAll', async (_, repoPath) => {
       // Discard ALL changes (staged, unstaged) and clean untracked files
       // git reset --hard HEAD ensures working tree and index match HEAD
-      await runGit('git reset --hard HEAD', repoPath);
-      return runGit('git clean -fd', repoPath);
+      await runGit(['reset', '--hard', 'HEAD'], repoPath);
+      return runGit(['clean', '-fd'], repoPath);
   });
 
   ipcMain.handle('git:clone', async (_, { url, destination }) => {
       // git clone <url> <destination>
       // We run this in the parent directory of destination, or just use the full command.
-      // runGit expects a cwd. For clone, we can run it in the parent dir of destination, 
-      // or just run it with no specific cwd if we provide full path.
-      // But runGit implementation uses exec(command, { cwd: normalizedPath }).
-      // So we need a valid cwd.
+      // runGit expects a valid cwd, so run it in the parent directory.
       
       const parentDir = path.dirname(destination);
       const dirName = path.basename(destination);
@@ -856,7 +837,7 @@ app.whenReady().then(() => {
           throw new Error(`Parent directory ${parentDir} does not exist`);
       }
       
-      return runGit(`git clone "${url}" "${dirName}"`, parentDir);
+      return runGit(['clone', '--', remoteUrl(url), dirName], parentDir);
   });
 
   ipcMain.handle('git:init', async (_, repoPath) => {
@@ -865,28 +846,28 @@ app.whenReady().then(() => {
       if (!fs.existsSync(normalizedPath)) {
           fs.mkdirSync(normalizedPath, { recursive: true });
       }
-      return runGit('git init', normalizedPath);
+      return runGit(['init'], normalizedPath);
   });
 
   ipcMain.handle('git:stage', async (_, { repoPath, filePath }) => {
-      return runGit(`git add "${filePath}"`, repoPath);
+      return runGit(['add', '--', filePath], repoPath);
   });
 
   ipcMain.handle('git:unstage', async (_, { repoPath, filePath }) => {
       // git reset HEAD -- file (unstages)
-      return runGit(`git reset HEAD -- "${filePath}"`, repoPath);
+      return runGit(['reset', 'HEAD', '--', filePath], repoPath);
   });
 
   ipcMain.handle('git:discardPath', async (_, { repoPath, filePath }) => {
       // Try to checkout HEAD (discards staged and unstaged changes for tracked files)
       try {
-          await runGit(`git checkout HEAD -- "${filePath}"`, repoPath);
+          await runGit(['checkout', 'HEAD', '--', filePath], repoPath);
       } catch {
           // Ignore error (e.g. if file is untracked)
       }
       // Try to clean (removes untracked files)
       try {
-          await runGit(`git clean -f "${filePath}"`, repoPath);
+          await runGit(['clean', '-f', '--', filePath], repoPath);
       } catch {
           // Ignore error
       }
@@ -895,90 +876,88 @@ app.whenReady().then(() => {
   ipcMain.handle('git:discardUnstaged', async (_, { repoPath, filePath }) => {
       // Revert workdir to Index (keeps staged changes)
       try {
-          await runGit(`git checkout -- "${filePath}"`, repoPath);
+          await runGit(['checkout', '--', filePath], repoPath);
       } catch {}
       // Remove untracked
       try {
-          await runGit(`git clean -f "${filePath}"`, repoPath);
+          await runGit(['clean', '-f', '--', filePath], repoPath);
       } catch {}
   });
 
   ipcMain.handle('git:status', async (_, repoPath) => {
       // Porcelain v1 for easy parsing
       // XY PATH
-      return runGit('git status --porcelain=v1', repoPath, { trim: false });
+      return runGit(['status', '--porcelain=v1'], repoPath, { trim: false });
   });
 
   ipcMain.handle('git:branches', async (_, repoPath) => {
       // SHA|RefName|HEAD(*)
-      return runGit('git for-each-ref --sort=-committerdate --format="%(objectname)|%(refname)|%(HEAD)" refs/heads refs/remotes', repoPath);
+      return runGit(['for-each-ref', '--sort=-committerdate', '--format=%(objectname)|%(refname)|%(HEAD)', 'refs/heads', 'refs/remotes'], repoPath);
   });
 
   ipcMain.handle('git:diffFile', async (_, { repoPath, filePath, staged }) => {
-      // if staged, git diff --staged -- filePath
-      // else git diff -- filePath
-      const flag = staged ? '--staged' : '';
-      return runGit(`git diff ${flag} -- "${filePath}"`, repoPath);
+      const flags = staged ? ['--staged'] : [];
+      return runGit(['diff', ...flags, '--', filePath], repoPath);
   });
 
   ipcMain.handle('git:stashDrop', async (_, { repoPath, index }) => {
-      return runGit(`git stash drop stash@{${index}}`, repoPath);
+      return runGit(['stash', 'drop', `stash@{${integer(index)}}`], repoPath);
   });
 
   ipcMain.handle('git:rm', async (_, { repoPath, filePath }) => {
-      return runGit(`git rm -f "${filePath}"`, repoPath);
+      return runGit(['rm', '-f', '--', filePath], repoPath);
   });
   
   // Bisect
   ipcMain.handle('git:bisectStart', async (_, { repoPath, bad, good }) => {
       // bad is usually HEAD, good is older
       // git bisect start <bad> <good>
-      return runGit(`git bisect start "${bad}" "${good}"`, repoPath);
+      return runGit(['bisect', 'start', operand(bad, 'bad commit'), operand(good, 'good commit'), '--'], repoPath);
   });
 
   ipcMain.handle('git:bisectReset', async (_, repoPath) => {
-      return runGit('git bisect reset', repoPath);
+      return runGit(['bisect', 'reset'], repoPath);
   });
 
   ipcMain.handle('git:bisectGood', async (_, repoPath) => {
-      return runGit('git bisect good', repoPath);
+      return runGit(['bisect', 'good'], repoPath);
   });
 
   ipcMain.handle('git:bisectBad', async (_, repoPath) => {
-      return runGit('git bisect bad', repoPath);
+      return runGit(['bisect', 'bad'], repoPath);
   });
   
   ipcMain.handle('git:revert', async (_, { repoPath, sha }) => {
       // --no-edit to avoid launching editor
-      return runGit(`git revert --no-edit "${sha}"`, repoPath);
+      return runGit(['revert', '--no-edit', operand(sha, 'commit')], repoPath);
   });
 
   // Archive
   ipcMain.handle('git:archive', async (_, { repoPath, ref, outputPath }) => {
-      return runGit(`git archive --format=zip --output="${outputPath}" "${ref}"`, repoPath);
+      return runGit(['archive', '--format=zip', `--output=${outputPath}`, operand(ref, 'ref')], repoPath);
   });
 
   // Worktree
   ipcMain.handle('git:worktreeList', async (_, repoPath) => {
-      return runGit('git worktree list', repoPath);
+      return runGit(['worktree', 'list'], repoPath);
   });
 
   ipcMain.handle('git:worktreeAdd', async (_, { repoPath, path: wtPath, branch }) => {
-      return runGit(`git worktree add "${wtPath}" "${branch}"`, repoPath);
+      return runGit(['worktree', 'add', '--', wtPath, operand(branch, 'branch')], repoPath);
   });
 
   ipcMain.handle('git:worktreeRemove', async (_, { repoPath, path: wtPath }) => {
-      return runGit(`git worktree remove "${wtPath}"`, repoPath);
+      return runGit(['worktree', 'remove', '--', wtPath], repoPath);
   });
 
   // GC
   ipcMain.handle('git:gc', async (_, repoPath) => {
-      return runGit('git gc', repoPath);
+      return runGit(['gc'], repoPath);
   });
 
   // MV
   ipcMain.handle('git:mv', async (_, { repoPath, oldPath, newPath }) => {
-      return runGit(`git mv "${oldPath}" "${newPath}"`, repoPath);
+      return runGit(['mv', '--', oldPath, newPath], repoPath);
   });
 
   ipcMain.handle('dialog:saveFile', async (_, { defaultPath }) => {

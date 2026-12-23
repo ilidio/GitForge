@@ -1,3 +1,5 @@
+import { sidecarFetch } from './sidecar';
+
 const API_BASE_URL = 'http://localhost:5030/api';
 
 export interface GitAuth {
@@ -6,7 +8,7 @@ export interface GitAuth {
 }
 
 async function post(path: string, body?: unknown): Promise<Response> {
-    const response = await fetch(`${API_BASE_URL}/repository/${path}`, {
+    const response = await sidecarFetch(`${API_BASE_URL}/repository/${path}`, {
         method: 'POST',
         ...(body !== undefined ? {
             headers: { 'Content-Type': 'application/json' },
@@ -21,7 +23,7 @@ async function post(path: string, body?: unknown): Promise<Response> {
 }
 
 export async function getTextGraph(repoPath: string) {
-    const response = await fetch(`${API_BASE_URL}/repository/text-graph?repoPath=${encodeURIComponent(repoPath)}`);
+    const response = await sidecarFetch(`${API_BASE_URL}/repository/text-graph?repoPath=${encodeURIComponent(repoPath)}`);
     if (!response.ok) throw new Error('Failed to fetch text graph');
     return response.json();
 }
@@ -85,37 +87,37 @@ export async function pushRepo(repoPath: string, options?: PushOptions) {
 // ------------------------------------------------------------------
 
 export async function getBranches(repoPath: string) {
-  const response = await fetch(`${API_BASE_URL}/repository/branches?repoPath=${encodeURIComponent(repoPath)}`);
+  const response = await sidecarFetch(`${API_BASE_URL}/repository/branches?repoPath=${encodeURIComponent(repoPath)}`);
   if (!response.ok) throw new Error('Failed to fetch branches');
   return response.json();
 }
 
 export async function getRepoStatus(repoPath: string) {
-  const response = await fetch(`${API_BASE_URL}/repository/status?repoPath=${encodeURIComponent(repoPath)}`);
+  const response = await sidecarFetch(`${API_BASE_URL}/repository/status?repoPath=${encodeURIComponent(repoPath)}`);
   if (!response.ok) throw new Error('Failed to fetch status');
   return response.json();
 }
 
 export async function getRepoLog(repoPath: string, count = 50) {
-  const response = await fetch(`${API_BASE_URL}/repository/log?repoPath=${encodeURIComponent(repoPath)}&count=${count}`);
+  const response = await sidecarFetch(`${API_BASE_URL}/repository/log?repoPath=${encodeURIComponent(repoPath)}&count=${count}`);
   if (!response.ok) throw new Error('Failed to fetch log');
   return response.json();
 }
 
 export async function getFileDiff(repoPath: string, filePath: string) {
-  const response = await fetch(`${API_BASE_URL}/repository/diff?repoPath=${encodeURIComponent(repoPath)}&filePath=${encodeURIComponent(filePath)}`);
+  const response = await sidecarFetch(`${API_BASE_URL}/repository/diff?repoPath=${encodeURIComponent(repoPath)}&filePath=${encodeURIComponent(filePath)}`);
   if (!response.ok) throw new Error('Failed to fetch diff');
   return response.json();
 }
 
 export async function getCommitChanges(repoPath: string, commitSha: string) {
-  const response = await fetch(`${API_BASE_URL}/repository/commit-changes?repoPath=${encodeURIComponent(repoPath)}&commitSha=${encodeURIComponent(commitSha)}`);
+  const response = await sidecarFetch(`${API_BASE_URL}/repository/commit-changes?repoPath=${encodeURIComponent(repoPath)}&commitSha=${encodeURIComponent(commitSha)}`);
   if (!response.ok) throw new Error('Failed to fetch commit changes');
   return response.json();
 }
 
 export async function getCommitFileDiff(repoPath: string, commitSha: string, filePath: string) {
-  const response = await fetch(`${API_BASE_URL}/repository/commit-diff?repoPath=${encodeURIComponent(repoPath)}&commitSha=${encodeURIComponent(commitSha)}&filePath=${encodeURIComponent(filePath)}`);
+  const response = await sidecarFetch(`${API_BASE_URL}/repository/commit-diff?repoPath=${encodeURIComponent(repoPath)}&commitSha=${encodeURIComponent(commitSha)}&filePath=${encodeURIComponent(filePath)}`);
   if (!response.ok) throw new Error('Failed to fetch commit diff');
   return response.json();
 }
@@ -145,7 +147,7 @@ export interface GitFileHunks {
 
 /** staged=false: working dir vs index; staged=true: index vs HEAD. */
 export async function getHunks(repoPath: string, filePath: string, staged = false): Promise<GitFileHunks> {
-    const response = await fetch(`${API_BASE_URL}/repository/diff/hunks?repoPath=${encodeURIComponent(repoPath)}&filePath=${encodeURIComponent(filePath)}&staged=${staged}`);
+    const response = await sidecarFetch(`${API_BASE_URL}/repository/diff/hunks?repoPath=${encodeURIComponent(repoPath)}&filePath=${encodeURIComponent(filePath)}&staged=${staged}`);
     if (!response.ok) throw new Error('Failed to fetch hunks');
     return response.json();
 }
@@ -203,7 +205,7 @@ export async function cherryPick(repoPath: string, commitSha: string, authorName
 // ------------------------------------------------------------------
 
 export async function getStashes(repoPath: string) {
-    const response = await fetch(`${API_BASE_URL}/repository/stashes?repoPath=${encodeURIComponent(repoPath)}`);
+    const response = await sidecarFetch(`${API_BASE_URL}/repository/stashes?repoPath=${encodeURIComponent(repoPath)}`);
     if (!response.ok) throw new Error('Failed to fetch stashes');
     return response.json();
 }
@@ -241,7 +243,7 @@ export interface RebaseStartResponse {
 }
 
 export async function getRebaseStatus(repoPath: string) {
-    const response = await fetch(`${API_BASE_URL}/repository/rebase/status?repoPath=${encodeURIComponent(repoPath)}`);
+    const response = await sidecarFetch(`${API_BASE_URL}/repository/rebase/status?repoPath=${encodeURIComponent(repoPath)}`);
     if (!response.ok) throw new Error('Failed to get rebase status');
     return response.json();
 }

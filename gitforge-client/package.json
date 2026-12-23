@@ -15,7 +15,7 @@
     "dev": "concurrently \"next dev\" \"wait-on http://localhost:3000 && electron .\"",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint src main.js",
+    "lint": "eslint src main.js git.js",
     "electron": "electron .",
     "dist": "next build && electron-builder",
     "prod": "cd .. && ./publish-server.sh && cd gitforge-client && npm run dist",
@@ -37,6 +37,7 @@
     },
     "files": [
       "main.js",
+      "git.js",
       "public/**/*",
       "out/**/*",
       "package.json"
