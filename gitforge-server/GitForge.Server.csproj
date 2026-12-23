@@ -17,6 +17,8 @@
   <ItemGroup>
     <PackageReference Include="LibGit2Sharp" Version="0.31.0" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.5" />
+    <!-- Pinned above the vulnerable 2.0.0 that AspNetCore.OpenApi brings in. -->
+    <PackageReference Include="Microsoft.OpenApi" Version="2.13.1" />
   </ItemGroup>
 
 </Project>

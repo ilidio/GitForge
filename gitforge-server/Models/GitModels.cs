@@ -36,18 +36,21 @@ public record RebaseStatusResponse(bool InProgress, string HeadBranch);
 
 // --- Network operations (optional credentials for HTTPS remotes) ---
 
-public record FetchRequest(string RepoPath, string? Username, string? Token);
+public record FetchRequest(string RepoPath, string? Username, string? Token, string? TokenHost = null);
 
-public record PullRequest(string RepoPath, string AuthorName, string AuthorEmail, string? Strategy, string? Username, string? Token);
+public record PullRequest(string RepoPath, string AuthorName, string AuthorEmail, string? Strategy, string? Username, string? Token, string? TokenHost = null);
 
-public record PushRequest(string RepoPath, bool ForceWithLease, bool PushTags, bool SetUpstream, string? Username, string? Token);
+public record PushRequest(string RepoPath, bool ForceWithLease, bool PushTags, bool SetUpstream, string? Username, string? Token, string? TokenHost = null);
 
 // --- Hunk-level diffs & staging ---
 
 public record GitDiffLine(string Origin, string Content, int? OldLineNumber, int? NewLineNumber);
 
-public record GitDiffHunk(int Index, string Header, List<GitDiffLine> Lines);
+public record GitDiffHunk(int Index, string Header, List<GitDiffLine> Lines, string Id);
 
 public record GitFileHunks(string Path, bool IsBinary, List<GitDiffHunk> Hunks);
 
-public record HunkActionRequest(string RepoPath, string FilePath, int HunkIndex);
+public record HunkActionRequest(string RepoPath, string FilePath, int HunkIndex, string? HunkId = null);
+
+/// <summary>State is one of: none, merge, cherry-pick, revert, rebase.</summary>
+public record OperationState(string State, List<string> Conflicts);

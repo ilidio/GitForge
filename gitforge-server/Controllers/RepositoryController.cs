@@ -1,7 +1,10 @@
 using Microsoft.AspNetCore.Mvc;
 using LibGit2Sharp;
 using LibGit2Sharp.Handlers;
+using GitForge.Server;
 using GitForge.Server.Models;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace GitForge.Server.Controllers;
@@ -14,15 +17,34 @@ public class RepositoryController : ControllerBase
     // Helpers
     // ------------------------------------------------------------------
 
-    private static CredentialsHandler? MakeCredentialsHandler(string? username, string? token)
+    private static CredentialsHandler? MakeCredentialsHandler(string? username, string? token, string? tokenHost)
     {
         if (string.IsNullOrEmpty(token)) return null;
-        return (_, _, _) => new UsernamePasswordCredentials
+        return (url, _, _) =>
         {
-            // GitHub/GitLab accept any non-empty username when a PAT is used.
-            Username = string.IsNullOrEmpty(username) ? "x-access-token" : username,
-            Password = token
+            // The token must never reach a host the user did not intend it for.
+            if (!GitCredentials.IsTokenAllowed(url, tokenHost))
+                throw new InvalidOperationException(
+                    $"The access token was not sent to '{GitCredentials.HostOf(url)}': it is only used for https remotes on {tokenHost ?? "github.com"}.");
+
+            return new UsernamePasswordCredentials
+            {
+                // GitHub/GitLab accept any non-empty username when a PAT is used.
+                Username = string.IsNullOrEmpty(username) ? "x-access-token" : username,
+                Password = token
+            };
         };
+    }
+
+    /// <summary>The remote the current branch follows, else "origin", else the only remote.</summary>
+    private static Remote? CurrentRemote(Repository repo)
+    {
+        var tracked = repo.Head.RemoteName;
+        var remote = string.IsNullOrEmpty(tracked) || tracked == "." ? null : repo.Network.Remotes[tracked];
+        if (remote != null) return remote;
+
+        return repo.Network.Remotes["origin"]
+            ?? (repo.Network.Remotes.Count() == 1 ? repo.Network.Remotes.First() : null);
     }
 
     private static (int ExitCode, string StdOut, string StdErr) RunGit(string repoPath, params string[] arguments)
@@ -110,7 +132,9 @@ public class RepositoryController : ControllerBase
         void FlushHunk()
         {
             if (currentLines == null || currentRaw == null) return;
-            hunks.Add((new GitDiffHunk(hunkIndex++, currentHeader, currentLines), string.Join("\n", currentRaw)));
+            var raw = string.Join("\n", currentRaw);
+            var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw))).ToLowerInvariant();
+            hunks.Add((new GitDiffHunk(hunkIndex++, currentHeader, currentLines, id), raw));
             currentLines = null;
             currentRaw = null;
         }
@@ -178,8 +202,9 @@ public class RepositoryController : ControllerBase
         return patch.FirstOrDefault(e => e.Path == filePath || e.OldPath == filePath);
     }
 
-    private IActionResult ApplyHunk(string repoPath, string filePath, int hunkIndex, bool fromStagedDiff, params string[] applyFlags)
+    private IActionResult ApplyHunk(HunkActionRequest request, bool fromStagedDiff, params string[] applyFlags)
     {
+        var (repoPath, filePath, hunkIndex, hunkId) = request;
         try
         {
             string subPatch;
@@ -191,7 +216,13 @@ public class RepositoryController : ControllerBase
                 if (entry == null) return NotFound("No changes found for the specified file.");
                 if (entry.IsBinaryComparison) return BadRequest("Hunk operations are not supported for binary files.");
 
+                // The patch is handled as text, which would silently rewrite other encodings.
+                if (!IsUtf8(repo, filePath, ResolveInWorkingDirectory(repo, filePath)!))
+                    return BadRequest("Hunk operations are only supported for UTF-8 files. Stage or discard the whole file instead.");
+
                 var (headerBlock, hunks) = SplitPatch(entry.Patch);
+                if (!string.IsNullOrEmpty(hunkId) && (hunkIndex < 0 || hunkIndex >= hunks.Count || hunks[hunkIndex].Dto.Id != hunkId))
+                    return StatusCode(409, "The file changed since the diff was loaded. Refresh and try again.");
                 if (hunkIndex < 0 || hunkIndex >= hunks.Count) return NotFound("Hunk index out of range.");
 
                 subPatch = headerBlock + "\n" + hunks[hunkIndex].RawText + "\n";
@@ -222,6 +253,23 @@ public class RepositoryController : ControllerBase
         {
             return StatusCode(500, ex.Message);
         }
+    }
+
+    private static bool IsUtf8(Repository repo, string filePath, string fullPath)
+    {
+        static bool Valid(Stream stream)
+        {
+            using var buffer = new MemoryStream();
+            using (stream) stream.CopyTo(buffer);
+            return System.Text.Unicode.Utf8.IsValid(buffer.ToArray());
+        }
+
+        if (System.IO.File.Exists(fullPath) && !Valid(System.IO.File.OpenRead(fullPath))) return false;
+
+        var indexEntry = repo.Index[filePath];
+        if (indexEntry != null && !Valid(repo.Lookup<Blob>(indexEntry.Id).GetContentStream())) return false;
+
+        return repo.Head.Tip?[filePath]?.Target is not Blob head || Valid(head.GetContentStream());
     }
 
     // ------------------------------------------------------------------
@@ -317,15 +365,15 @@ public class RepositoryController : ControllerBase
 
     [HttpPost("hunk/stage")]
     public IActionResult StageHunk([FromBody] HunkActionRequest request)
-        => ApplyHunk(request.RepoPath, request.FilePath, request.HunkIndex, fromStagedDiff: false, "--cached");
+        => ApplyHunk(request, fromStagedDiff: false, "--cached");
 
     [HttpPost("hunk/unstage")]
     public IActionResult UnstageHunk([FromBody] HunkActionRequest request)
-        => ApplyHunk(request.RepoPath, request.FilePath, request.HunkIndex, fromStagedDiff: true, "--cached", "--reverse");
+        => ApplyHunk(request, fromStagedDiff: true, "--cached", "--reverse");
 
     [HttpPost("hunk/discard")]
     public IActionResult DiscardHunk([FromBody] HunkActionRequest request)
-        => ApplyHunk(request.RepoPath, request.FilePath, request.HunkIndex, fromStagedDiff: false, "--reverse");
+        => ApplyHunk(request, fromStagedDiff: false, "--reverse");
 
     // ------------------------------------------------------------------
     // Commits
@@ -338,7 +386,18 @@ public class RepositoryController : ControllerBase
         {
             using var repo = new Repository(request.RepoPath);
             var signature = new Signature(request.AuthorName, request.AuthorEmail, DateTimeOffset.Now);
-            repo.Commit(request.Message, signature, signature, new CommitOptions { AmendPreviousCommit = request.Amend });
+            var author = signature;
+            if (request.Amend)
+            {
+                author = repo.Head.Tip?.Author ?? signature;
+            }
+            else if (repo.Info.CurrentOperation == CurrentOperation.CherryPick)
+            {
+                var pickHead = Path.Combine(repo.Info.Path, "CHERRY_PICK_HEAD");
+                author = repo.Lookup<Commit>(System.IO.File.ReadAllText(pickHead).Trim())?.Author ?? signature;
+            }
+
+            repo.Commit(request.Message, author, signature, new CommitOptions { AmendPreviousCommit = request.Amend });
             return Ok();
         }
         catch (Exception ex)
@@ -402,6 +461,17 @@ public class RepositoryController : ControllerBase
         }
     }
 
+    private const string MergeCommitsMessage =
+        "Interactive rebase does not support merge commits. Choose a base after the last merge.";
+
+    private static List<Commit> CommitsToRebase(Repository repo, Commit baseCommit) =>
+        repo.Commits.QueryBy(new CommitFilter
+        {
+            IncludeReachableFrom = repo.Head.Tip,
+            ExcludeReachableFrom = baseCommit,
+            SortBy = CommitSortStrategies.Topological | CommitSortStrategies.Time
+        }).ToList();
+
     /// <summary>
     /// Plans an interactive rebase: returns the commits between <paramref name="base"/> and HEAD
     /// (newest first) so the UI can build the instruction list. No repository state is changed.
@@ -416,16 +486,10 @@ public class RepositoryController : ControllerBase
             var baseCommit = repo.Branches[@base]?.Tip ?? repo.Lookup<Commit>(@base);
             if (baseCommit == null) return NotFound("Base branch or commit not found.");
 
-            var filter = new CommitFilter
-            {
-                IncludeReachableFrom = repo.Head.Tip,
-                ExcludeReachableFrom = baseCommit,
-                SortBy = CommitSortStrategies.Topological | CommitSortStrategies.Time
-            };
+            var range = CommitsToRebase(repo, baseCommit);
+            if (range.Any(c => c.Parents.Count() > 1)) return BadRequest(MergeCommitsMessage);
 
-            var commits = repo.Commits.QueryBy(filter)
-                .Select(c => new RebaseCommitInfo(c.Sha, c.Message))
-                .ToList();
+            var commits = range.Select(c => new RebaseCommitInfo(c.Sha, c.Message)).ToList();
 
             return Ok(new RebaseStartResponse(baseCommit.Sha, commits));
         }
@@ -465,12 +529,19 @@ public class RepositoryController : ControllerBase
             var plan = new List<(string Action, Commit Commit, string? Message)>();
             foreach (var inst in Enumerable.Reverse(request.Instructions)) // newest-first -> oldest-first
             {
-                var action = inst.Action.ToLowerInvariant();
-                if (action == "drop") continue;
                 var commit = repo.Lookup<Commit>(inst.Sha);
                 if (commit == null) return NotFound($"Commit {inst.Sha} not found.");
-                plan.Add((action, commit, inst.Message));
+                plan.Add((inst.Action.ToLowerInvariant(), commit, inst.Message));
             }
+
+            // reset --hard would silently lose any commit the instructions don't mention
+            // (e.g. one made after the plan was loaded).
+            var range = CommitsToRebase(repo, baseCommit);
+            if (range.Any(c => c.Parents.Count() > 1)) return BadRequest(MergeCommitsMessage);
+            var planned = plan.Select(p => p.Commit.Sha).ToHashSet();
+            if (planned.Count != plan.Count || !planned.SetEquals(range.Select(c => c.Sha)))
+                return StatusCode(409, "The branch changed since the rebase was planned. Reload the commit list and try again.");
+            plan.RemoveAll(p => p.Action == "drop");
 
             var name = string.IsNullOrEmpty(request.AuthorName) ? "GitForge" : request.AuthorName;
             var email = string.IsNullOrEmpty(request.AuthorEmail) ? "git@forge.com" : request.AuthorEmail;
@@ -479,12 +550,11 @@ public class RepositoryController : ControllerBase
 
             try
             {
-                var applied = 0;
                 foreach (var (action, commit, message) in plan)
                 {
                     var committer = new Signature(name, email, DateTimeOffset.Now);
                     // squash/fixup with nothing applied yet would amend the base commit itself; treat as pick.
-                    var effective = (action is "squash" or "fixup") && applied == 0 ? "pick" : action;
+                    var effective = (action is "squash" or "fixup") && repo.Head.Tip.Sha == baseCommit.Sha ? "pick" : action;
 
                     try
                     {
@@ -494,7 +564,7 @@ public class RepositoryController : ControllerBase
                             {
                                 var result = repo.CherryPick(commit, committer, new CherryPickOptions());
                                 if (result.Status == CherryPickStatus.Conflicts) throw new RebaseConflictException();
-                                repo.Commit(message ?? commit.Message, committer, committer,
+                                repo.Commit(message ?? commit.Message, commit.Author, committer,
                                     new CommitOptions { AmendPreviousCommit = true, AllowEmptyCommit = true });
                                 break;
                             }
@@ -506,7 +576,7 @@ public class RepositoryController : ControllerBase
                                 var combinedMessage = effective == "fixup"
                                     ? repo.Head.Tip.Message
                                     : repo.Head.Tip.Message.TrimEnd('\n') + "\n\n" + (message ?? commit.Message);
-                                repo.Commit(combinedMessage, committer, committer,
+                                repo.Commit(combinedMessage, repo.Head.Tip.Author, committer,
                                     new CommitOptions { AmendPreviousCommit = true, AllowEmptyCommit = true });
                                 break;
                             }
@@ -521,8 +591,9 @@ public class RepositoryController : ControllerBase
                     catch (EmptyCommitException)
                     {
                         // The commit's changes are already contained upstream; skip it.
+                        if (repo.Info.CurrentOperation == CurrentOperation.CherryPick)
+                            RunGit(request.RepoPath, "cherry-pick", "--quit");
                     }
-                    applied++;
                 }
             }
             catch (RebaseConflictException)
@@ -565,6 +636,68 @@ public class RepositoryController : ControllerBase
 
             var (exitCode, _, stderr) = RunGit(repoPath, "rebase", "--abort");
             if (exitCode != 0) return StatusCode(500, $"git rebase --abort failed: {stderr}");
+            return Ok(new { Status = "Aborted" });
+        }
+        catch (RepositoryNotFoundException)
+        {
+            return NotFound("Repository not found at the specified path.");
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(500, ex.Message);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Operation in progress (conflicts)
+    // ------------------------------------------------------------------
+
+    private static string OperationName(CurrentOperation operation) => operation switch
+    {
+        CurrentOperation.Merge => "merge",
+        CurrentOperation.CherryPick or CurrentOperation.CherryPickSequence => "cherry-pick",
+        CurrentOperation.Revert or CurrentOperation.RevertSequence => "revert",
+        CurrentOperation.Rebase or CurrentOperation.RebaseInteractive or CurrentOperation.RebaseMerge
+            or CurrentOperation.ApplyMailboxOrRebase => "rebase",
+        _ => "none"
+    };
+
+    [HttpGet("operation")]
+    public IActionResult GetOperation([FromQuery] string repoPath)
+    {
+        try
+        {
+            using var repo = new Repository(repoPath);
+            var conflicts = repo.Index.Conflicts
+                .Select(c => (c.Ours ?? c.Theirs ?? c.Ancestor).Path)
+                .ToList();
+
+            return Ok(new OperationState(OperationName(repo.Info.CurrentOperation), conflicts));
+        }
+        catch (RepositoryNotFoundException)
+        {
+            return NotFound("Repository not found at the specified path.");
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(500, ex.Message);
+        }
+    }
+
+    [HttpPost("operation/abort")]
+    public IActionResult AbortOperation([FromQuery] string repoPath)
+    {
+        try
+        {
+            string operation;
+            using (var repo = new Repository(repoPath))
+            {
+                operation = OperationName(repo.Info.CurrentOperation);
+            }
+            if (operation == "none") return StatusCode(409, "There is no operation to abort.");
+
+            var (exitCode, _, stderr) = RunGit(repoPath, operation, "--abort");
+            if (exitCode != 0) return StatusCode(500, $"git {operation} --abort failed: {stderr}");
             return Ok(new { Status = "Aborted" });
         }
         catch (RepositoryNotFoundException)
@@ -647,7 +780,32 @@ public class RepositoryController : ControllerBase
             using var repo = new Repository(repoPath);
             // Try to find branch first
             var branch = repo.Branches[branchOrCommit];
-            if (branch != null)
+            if (branch is { IsRemote: true } && !branch.FriendlyName.EndsWith("/HEAD", StringComparison.Ordinal))
+            {
+                var localName = branch.FriendlyName[(branch.RemoteName.Length + 1)..];
+                var local = repo.Branches[localName];
+                if (local != null)
+                {
+                    if (local.TrackedBranch?.CanonicalName != branch.CanonicalName)
+                        return StatusCode(409, $"A local branch '{localName}' already exists and does not track {branch.FriendlyName}.");
+                    Commands.Checkout(repo, local);
+                }
+                else
+                {
+                    local = repo.Branches.Add(localName, branch.Tip);
+                    local = repo.Branches.Update(local, b => b.TrackedBranch = branch.CanonicalName);
+                    try
+                    {
+                        Commands.Checkout(repo, local);
+                    }
+                    catch
+                    {
+                        repo.Branches.Remove(local);
+                        throw;
+                    }
+                }
+            }
+            else if (branch != null)
             {
                 Commands.Checkout(repo, branch);
             }
@@ -682,11 +840,11 @@ public class RepositoryController : ControllerBase
         try
         {
             using var repo = new Repository(request.RepoPath);
-            var remote = repo.Network.Remotes["origin"];
-            if (remote == null) return NotFound("No 'origin' remote found");
+            var remote = CurrentRemote(repo);
+            if (remote == null) return NotFound("No remote found for the current branch.");
 
             var options = new FetchOptions();
-            var creds = MakeCredentialsHandler(request.Username, request.Token);
+            var creds = MakeCredentialsHandler(request.Username, request.Token, request.TokenHost);
             if (creds != null) options.CredentialsProvider = creds;
 
             var refSpecs = remote.FetchRefSpecs.Select(x => x.Specification);
@@ -712,11 +870,11 @@ public class RepositoryController : ControllerBase
             using var repo = new Repository(request.RepoPath);
             var signature = new Signature(request.AuthorName, request.AuthorEmail, DateTimeOffset.Now);
 
-            var remote = repo.Network.Remotes["origin"];
-            if (remote == null) return NotFound("No 'origin' remote found");
+            var remote = CurrentRemote(repo);
+            if (remote == null) return NotFound("No remote found for the current branch.");
 
             var fetchOptions = new FetchOptions();
-            var creds = MakeCredentialsHandler(request.Username, request.Token);
+            var creds = MakeCredentialsHandler(request.Username, request.Token, request.TokenHost);
             if (creds != null) fetchOptions.CredentialsProvider = creds;
 
             var refSpecs = remote.FetchRefSpecs.Select(x => x.Specification);
@@ -776,12 +934,17 @@ public class RepositoryController : ControllerBase
         try
         {
             using var repo = new Repository(request.RepoPath);
-            var remote = repo.Network.Remotes["origin"];
-            if (remote == null) return NotFound("No 'origin' remote found");
+            var remote = CurrentRemote(repo);
+            if (remote == null) return NotFound("No remote found for the current branch.");
 
-            var creds = MakeCredentialsHandler(request.Username, request.Token);
+            var creds = MakeCredentialsHandler(request.Username, request.Token, request.TokenHost);
             var options = new PushOptions();
             if (creds != null) options.CredentialsProvider = creds;
+
+            // A server can reject a ref (protected branch, hook) without the push throwing.
+            var rejected = new List<string>();
+            options.OnPushStatusError = error => rejected.Add($"{error.Reference}: {error.Message}");
+            IActionResult Rejected() => StatusCode(409, $"Push rejected by the remote. {string.Join("; ", rejected)}");
 
             var head = repo.Head;
 
@@ -822,10 +985,13 @@ public class RepositoryController : ControllerBase
                 }
             }
 
+            if (rejected.Count > 0) return Rejected();
+
             if (request.PushTags && repo.Tags.Any())
             {
                 var tagRefSpecs = repo.Tags.Select(t => $"{t.CanonicalName}:{t.CanonicalName}").ToList();
                 repo.Network.Push(remote, tagRefSpecs, options);
+                if (rejected.Count > 0) return Rejected();
             }
 
             return Ok();
@@ -1111,7 +1277,15 @@ public class RepositoryController : ControllerBase
             using var repo = new Repository(repoPath);
             if (index < 0 || index >= repo.Stashes.Count()) return NotFound("Stash index out of range");
 
-            repo.Stashes.Pop(index, new StashApplyOptions());
+            // Apply, then drop only on a clean result, so a conflict never costs the stash.
+            var status = repo.Stashes.Apply(index, new StashApplyOptions());
+            if (status == StashApplyStatus.UncommittedChanges)
+                return StatusCode(409, "Uncommitted changes would be overwritten. The stash was kept.");
+            if (status == StashApplyStatus.Conflicts || repo.Index.Conflicts.Any())
+                return StatusCode(409, "Stash applied with conflicts. Resolve them; the stash was kept.");
+            if (status != StashApplyStatus.Applied) return NotFound("Stash not found.");
+
+            repo.Stashes.Remove(index);
             return Ok();
         }
         catch (Exception ex)
